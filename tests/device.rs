@@ -114,3 +114,14 @@ fn poll_timeout() {
         Err(DeviceError::PollTimeout { step: 0 })
     ));
 }
+
+#[test]
+fn boot_tolerates_errors_while_firmware_starts() {
+    // Calls 0-1 are the two records, call 2 is FW_GO; the first post-GO ID check (call 3) fails.
+    let fw = Firmware::parse(MINIMAL_FW).unwrap();
+    let mut fake = FakeCard::new();
+    fake.fail_at_call = Some(3);
+    let mut card = Card::new(fake);
+    card.boot(&fw).unwrap();
+    assert!(card.is_booted().unwrap());
+}

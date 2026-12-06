@@ -104,8 +104,10 @@ impl<T: Transport> Card<T> {
         self.t
             .bulk_out(EP_FW_OUT, &FW_GO)
             .map_err(|e| self.usb(e))?;
+        // The bridge restarts as the firmware takes over; like Elgato's app, treat errors in this
+        // window as "not up yet" rather than failures.
         for _ in 0..BOOT_CHECKS {
-            if self.is_booted()? {
+            if self.is_booted().unwrap_or(false) {
                 return Ok(());
             }
             sleep(BOOT_CHECK_INTERVAL);

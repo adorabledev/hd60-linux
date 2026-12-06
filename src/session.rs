@@ -40,7 +40,10 @@ pub fn run_session<T: Transport, S: TsSource>(
     sink: &mut dyn FnMut(&[u8]) -> bool,
     stop: &AtomicBool,
 ) -> Result<SessionEnd, DeviceError> {
-    if !card.is_booted()? {
+    if card.is_booted()? {
+        log::info!("card firmware already running");
+    } else {
+        log::info!("uploading firmware ({} records)", cfg.firmware.records.len());
         card.boot(&cfg.firmware)?;
     }
     let end = if !card.run(cfg.mode.seq, cfg.bitrate_kbps, stop)? {
