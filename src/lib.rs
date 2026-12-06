@@ -10,4 +10,5 @@ pub mod protocol;
 pub mod recovery;
 pub mod session;
 pub mod transport;
+pub mod ts;
 pub mod usb;

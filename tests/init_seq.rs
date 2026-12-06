@@ -37,7 +37,9 @@ fn unknown_mode_is_none() {
 /// Value of encoder parameter `reg` (raw, as written after `a9 83`), descrambled.
 fn encoder_param(seq: &[Op], reg: [u8; 2]) -> Option<u32> {
     seq.iter().rev().find_map(|op| match op {
-        Op::I2cWrite { addr: 0x66, data } if data.len() == 8 && data[..4] == [0xa9, 0x83, reg[0], reg[1]] => {
+        Op::I2cWrite { addr: 0x66, data }
+            if data.len() == 8 && data[..4] == [0xa9, 0x83, reg[0], reg[1]] =>
+        {
             let hi = u32::from(data[4] ^ 0xe1) | u32::from(data[5] ^ 0xfe) << 8;
             let lo = u32::from(data[6] ^ 0xc7) | u32::from(data[7] ^ 0x3a) << 8;
             Some(hi << 16 | lo)
@@ -51,7 +53,10 @@ fn modes_program_their_frame_size() {
     // Width and height in 16-pixel macroblocks (hd60-macos README: 597b, 5f7b).
     let size = |m: &str| {
         let seq = mode(m).unwrap().seq;
-        (encoder_param(seq, [0x59, 0x7b]), encoder_param(seq, [0x5f, 0x7b]))
+        (
+            encoder_param(seq, [0x59, 0x7b]),
+            encoder_param(seq, [0x5f, 0x7b]),
+        )
     };
     assert_eq!(size("1080p60"), (Some(120), Some(68)));
     assert_eq!(size("1080p30"), (Some(120), Some(68)));
