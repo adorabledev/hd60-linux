@@ -65,11 +65,16 @@ hd60 firmware status
 scripts/fetch-firmware.sh        # or /usr/share/hd60/fetch-firmware.sh with the package
 ```
 
-## The kernel module won't load (Secure Boot)
+## The kernel module is missing or won't load
 
-v4l2loopback is built by DKMS and, with Secure Boot on, has to be signed with a key the firmware
-trusts (an enrolled MOK). Check with `modinfo v4l2loopback | grep signer` and `dmesg | grep -i
-v4l2loopback`.
+- **Ubuntu:** install the precompiled, signed module for your kernel:
+  `sudo apt install linux-main-modules-v4l2loopback-$(uname -r)` (for generic kernels the meta
+  package `linux-modules-v4l2loopback-generic` keeps it installed across kernel updates).
+  Don't add `v4l2loopback-dkms` on top: on kernels that already ship the module, its install
+  fails ("already installed at version …").
+- **Other distributions:** `v4l2loopback-dkms` (or your distribution's package). With Secure Boot
+  on, the DKMS build has to be signed with a key the firmware trusts (an enrolled MOK). Check with
+  `modinfo v4l2loopback | grep signer` and `dmesg | grep -i v4l2loopback`.
 
 ## Still stuck?
 

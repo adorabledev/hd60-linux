@@ -33,7 +33,8 @@ Userspace driver for the original Elgato Game Capture HD60 (USB 0fd9:005c): \
 the card appears as the camera "Elgato HD60" and the microphone "Elgato HD60 Audio", \
 started on demand, and can record its untouched H.264 stream. \
 The card's firmware is Elgato's and is fetched separately with /usr/share/hd60/fetch-firmware.sh."""
-depends = "$auto, v4l2loopback-dkms, curl, unzip"
+depends = "$auto, curl, unzip"
+suggests = "v4l2loopback-dkms, v4l-utils"
 section = "video"
 maintainer-scripts = "packaging/deb/"
 assets = [

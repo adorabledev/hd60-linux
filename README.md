@@ -61,8 +61,11 @@ access without root, the v4l2loopback configuration (`/dev/video60`, plus `/dev/
 OBS's own Virtual Camera), the card's firmware and the `hd60d` user service. `./install.sh
 --uninstall` removes it again.
 
-With Secure Boot, the v4l2loopback kernel module (built by DKMS) has to be signed with a key your
-firmware trusts (for example an enrolled MOK).
+The virtual camera needs the **v4l2loopback** kernel module. Ubuntu ships it precompiled and
+signed for each kernel (`sudo apt install linux-main-modules-v4l2loopback-$(uname -r)`, which
+`install.sh --deps` does for you), so it also works with Secure Boot. Elsewhere use
+`v4l2loopback-dkms`; with Secure Boot that build must be signed with a key your firmware trusts
+(for example an enrolled MOK).
 
 ### The firmware
 

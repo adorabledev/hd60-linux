@@ -3,7 +3,11 @@ set -e
 if [ "$1" = configure ]; then
     udevadm control --reload || true
     modprobe v4l2loopback 2>/dev/null || true
-    if [ ! -e /dev/video60 ]; then
+    if ! modinfo v4l2loopback >/dev/null 2>&1; then
+        echo "hd60-linux: the v4l2loopback kernel module is not installed. On Ubuntu install the signed" >&2
+        echo "  module for your kernel: sudo apt install linux-main-modules-v4l2loopback-\$(uname -r)" >&2
+        echo "  (elsewhere: v4l2loopback-dkms), then reboot." >&2
+    elif [ ! -e /dev/video60 ]; then
         echo "hd60-linux: /dev/video60 is not there yet (v4l2loopback loaded with other options, or" >&2
         echo "  not signed for Secure Boot). Reboot, then check with: hd60 doctor" >&2
     fi

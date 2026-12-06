@@ -319,7 +319,15 @@ fn doctor() -> ExitCode {
         report(
             Some(false),
             "virtual camera",
-            "/dev/video60 missing\n    fix: install packaging/hd60-v4l2loopback.conf and load v4l2loopback (or reboot)".into(),
+            if std::process::Command::new("modinfo")
+                .arg("v4l2loopback")
+                .output()
+                .is_ok_and(|o| o.status.success())
+            {
+                "/dev/video60 missing\n    fix: install packaging/hd60-v4l2loopback.conf and reboot (or reload v4l2loopback)".into()
+            } else {
+                "/dev/video60 missing: the v4l2loopback module isn't installed\n    fix (Ubuntu): sudo apt install linux-main-modules-v4l2loopback-$(uname -r); elsewhere v4l2loopback-dkms".into()
+            },
         );
     } else if label.trim() != "Elgato HD60" {
         report(

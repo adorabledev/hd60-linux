@@ -21,8 +21,7 @@ BINDIR="$HOME/.local/bin"
 UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 FW="${XDG_DATA_HOME:-$HOME/.local/share}/hd60/hd60-bridge.bin"
 DEPS=(cargo pkg-config clang libclang-dev libavcodec-dev libavformat-dev libavutil-dev libswscale-dev
-      libswresample-dev libavdevice-dev libavfilter-dev libpipewire-0.3-dev v4l2loopback-dkms v4l-utils
-      curl unzip)
+      libswresample-dev libavdevice-dev libavfilter-dev libpipewire-0.3-dev v4l-utils curl unzip)
 
 say() { printf '\033[1m==> %s\033[0m\n' "$*"; }
 warn() { printf '\033[1;33m!!  %s\033[0m\n' "$*"; }
@@ -46,6 +45,19 @@ case "${1:-}" in
         say "Installing dependencies with apt (sudo)"
         sudo apt-get update
         sudo apt-get install -y "${DEPS[@]}"
+        # The v4l2loopback kernel module: Ubuntu ships it precompiled and signed per kernel
+        # (no DKMS build, no Secure Boot key needed); DKMS only where there is no such package.
+        if modinfo v4l2loopback >/dev/null 2>&1; then
+            say "v4l2loopback is already available for this kernel"
+        elif apt-cache show "linux-main-modules-v4l2loopback-$(uname -r)" >/dev/null 2>&1; then
+            flavour_meta="linux-modules-v4l2loopback-${KERNEL_FLAVOUR:-$(uname -r | sed 's/^[0-9.]*-[0-9]*-//')}"
+            say "Installing Ubuntu's signed v4l2loopback module for $(uname -r)"
+            sudo apt-get install -y "linux-main-modules-v4l2loopback-$(uname -r)"
+            apt-cache show "$flavour_meta" >/dev/null 2>&1 && sudo apt-get install -y "$flavour_meta" || true
+        else
+            say "Installing v4l2loopback-dkms (built for this kernel)"
+            sudo apt-get install -y v4l2loopback-dkms
+        fi
         ;;
     --uninstall) uninstall; exit 0 ;;
     -h|--help) usage; exit 0 ;;

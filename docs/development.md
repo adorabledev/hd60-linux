@@ -5,7 +5,8 @@
 Requirements (Debian/Ubuntu names): Rust ≥ 1.88, `pkg-config`, `clang`, `libclang-dev`, FFmpeg
 development packages (`libavcodec-dev libavformat-dev libavutil-dev libswscale-dev
 libswresample-dev libavdevice-dev libavfilter-dev`) and `libpipewire-0.3-dev`. At runtime:
-`v4l2loopback-dkms` and PipeWire.
+the v4l2loopback module (on Ubuntu `linux-main-modules-v4l2loopback-$(uname -r)`, elsewhere
+`v4l2loopback-dkms`) and PipeWire.
 
 ```sh
 make build          # target/release/hd60 and hd60d
