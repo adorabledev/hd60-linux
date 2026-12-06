@@ -89,3 +89,33 @@ fn classifies_real_card_recordings() {
         );
     }
 }
+
+/// Frames must come out in display order (the fixture has B-frames, like the card's IBBP GOP).
+#[test]
+fn frames_come_out_in_display_order() {
+    // Reference: FFmpeg's own decode, scaled the same way (made once with
+    // `ffmpeg -i tiny.ts -map 0:v -vf scale=320:180:flags=bilinear -pix_fmt yuyv422 -f rawvideo`);
+    // compared by per-frame mean luma, which changes as testsrc's counter and gradient move.
+    let mut dec = VideoDecoder::new(320, 180, false).unwrap();
+    let mut ours = Vec::new();
+    let mean = |f: &[u8]| {
+        f.iter().step_by(2).map(|&y| u64::from(y)).sum::<u64>() as f64 / (f.len() / 2) as f64
+    };
+    for (au, pts) in video_aus(TINY) {
+        dec.decode(&au, pts, &mut |f| ours.push(mean(f))).unwrap();
+    }
+    dec.flush(&mut |f| ours.push(mean(f))).unwrap();
+    let reference = include_bytes!("fixtures/tiny-ref-luma.txt");
+    let reference: Vec<f64> = std::str::from_utf8(reference)
+        .unwrap()
+        .split_whitespace()
+        .map(|v| v.parse().unwrap())
+        .collect();
+    assert_eq!(ours.len(), reference.len());
+    for (i, (a, b)) in ours.iter().zip(&reference).enumerate() {
+        assert!(
+            (a - b).abs() < 0.5,
+            "frame {i}: ours {a:.2}, reference {b:.2} — out of order?\nours {ours:.2?}\nref  {reference:.2?}"
+        );
+    }
+}

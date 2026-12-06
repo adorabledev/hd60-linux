@@ -3,6 +3,8 @@
 
 Usage: scripts/gpu-hdmi-mode.py            list the HD60's modes (current marked *)
        scripts/gpu-hdmi-mode.py MODE       e.g. 1280x720@59.943
+       scripts/gpu-hdmi-mode.py --extend   make the HD60 its own screen, right of the others
+       scripts/gpu-hdmi-mode.py --mirror   mirror the primary screen onto the HD60
 Only the HD60 output changes; every other monitor keeps its mode and layout. The change is
 temporary (not written to monitors.xml) and Mutter reverts it at logout.
 Needs the system Python (python3-gi).
@@ -41,6 +43,28 @@ def main():
     if len(sys.argv) < 2:
         for m in modes:
             print(("* " if m == cur else "  ") + m)
+        return
+    if sys.argv[1] in ("--extend", "--mirror"):
+        others = [lm for lm in logical if all(m[0] != conn for m in lm[5])]
+        new_logical = []
+        right = 0
+        for x, y, scale, transform, primary, mons, _props in others or logical:
+            entries = [(c, current[c], {}) for (c, *_rest) in mons if c != conn]
+            if not entries:
+                continue
+            new_logical.append([x, y, scale, transform, primary, entries])
+            right = max(right, x + max(int(current[c].split("x")[0]) for c, *_ in entries))
+        hd60_mode = cur or modes[0]
+        if sys.argv[1] == "--extend":
+            new_logical.append([right, 0, 1.0, 0, False, [(conn, hd60_mode, {})]])
+        else:
+            primary = next(lm for lm in new_logical if lm[4])
+            primary[5].append((conn, hd60_mode, {}))
+        p.call_sync("ApplyMonitorsConfig",
+                    GLib.Variant("(uua(iiduba(ssa{sv}))a{sv})",
+                                 (serial, TEMPORARY, [tuple(lm) for lm in new_logical], {})),
+                    Gio.DBusCallFlags.NONE, -1, None)
+        print(f"{conn}: {sys.argv[1][2:]}")
         return
     want = sys.argv[1]
     if want not in modes:

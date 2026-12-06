@@ -99,6 +99,13 @@ const VIDIOC_S_PARM: libc::c_ulong = ioc(IOC_R | IOC_W, 22, size_of::<StreamParm
 const VIDIOC_DQEVENT: libc::c_ulong = ioc(IOC_R, 89, size_of::<Event>());
 const VIDIOC_SUBSCRIBE_EVENT: libc::c_ulong = ioc(IOC_W, 90, size_of::<EventSubscription>());
 
+const V4L2_EVENT_SUB_FL_SEND_INITIAL: u32 = 1;
+
+/// The usage-event subscription `(type, flags)`; asks for the current state on subscribe.
+pub fn usage_subscription() -> (u32, u32) {
+    (V4L2_EVENT_PRI_CLIENT_USAGE, V4L2_EVENT_SUB_FL_SEND_INITIAL)
+}
+
 /// `sizeof` of the ioctl structs as laid out here, for checking against the kernel ABI.
 pub fn abi_sizes() -> (usize, usize, usize, usize) {
     (
@@ -162,8 +169,11 @@ impl Loopback {
         parm.parm.output = std::mem::ManuallyDrop::new(out);
         ioctl(&file, VIDIOC_S_PARM, &mut parm)?;
 
+        // The one subscription the daemon uses; see usage_subscription().
+        let (type_, flags) = usage_subscription();
         let mut sub = EventSubscription {
-            type_: V4L2_EVENT_PRI_CLIENT_USAGE,
+            type_,
+            flags,
             ..Default::default()
         };
         ioctl(&file, VIDIOC_SUBSCRIBE_EVENT, &mut sub)?;

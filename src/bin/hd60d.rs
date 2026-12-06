@@ -22,12 +22,14 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-/// Status screens are rewritten this often so the camera stays alive (≥5 fps).
+/// Status screens are rewritten this often while an app watches (≥5 fps keeps it responsive)...
 const STATUS_INTERVAL: Duration = Duration::from_millis(100);
+/// ...and this often while nobody does, to keep the device a camera at almost no cost.
+const IDLE_STATUS_INTERVAL: Duration = Duration::from_secs(1);
+/// Exit code for "no firmware installed" (systemd must not restart-loop on it).
+const EXIT_NO_FIRMWARE: u8 = 3;
 /// Audio buffered between the card and PipeWire at most (older audio is dropped).
 const AUDIO_BUFFER: Duration = Duration::from_millis(100);
-/// A running session that produces no frame for this long counts as "no signal".
-const FRAME_WATCHDOG: Duration = Duration::from_secs(3);
 
 #[derive(Parser)]
 #[command(
@@ -47,9 +49,9 @@ struct Args {
     /// v4l2loopback device to publish on.
     #[arg(long, default_value = "/dev/video60")]
     device: PathBuf,
-    /// Decode on the CPU even if NVDEC is available.
+    /// Decode on the GPU (NVDEC): less CPU, but ~60 ms more latency than the default CPU decoder.
     #[arg(long)]
-    software_decode: bool,
+    hw_decode: bool,
     /// Print progress.
     #[arg(short, long)]
     verbose: bool,
@@ -112,15 +114,51 @@ fn spawn_session(
     log::info!("starting card session {id}");
     let audio = audio.clone();
     let stop = Arc::new(AtomicBool::new(false));
-    let (cfg, frames, tx, s) = (cfg.clone(), frames.clone(), ended.clone(), stop.clone());
+    let frames = FrameOut {
+        session: id,
+        ..frames.clone()
+    };
+    let (cfg, tx, s) = (cfg.clone(), ended.clone(), stop.clone());
     let thread = std::thread::Builder::new()
         .name(format!("hd60-session-{id}"))
         .spawn(move || {
-            let r = capture::run(&cfg, &s, &frames, audio_sink(&audio));
+            // A panic must still end the session, or its slot would block every later start.
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                capture::run(&cfg, &s, &frames, audio_sink(&audio))
+            }))
+            .unwrap_or_else(|_| {
+                Err(DeviceError::Usb {
+                    step: None,
+                    source: hd60::transport::UsbError::Io("capture thread crashed".into()),
+                })
+            });
             let _ = tx.send((id, r));
         })
         .expect("spawn session thread");
     Running { stop, thread }
+}
+
+/// Tells systemd (Type=notify) that the camera is open, so units ordered after hd60d (WirePlumber)
+/// see /dev/video60 as a camera. A no-op when not started by systemd.
+fn notify_ready() {
+    let Some(path) = std::env::var_os("NOTIFY_SOCKET") else {
+        return;
+    };
+    let path = path.to_string_lossy().into_owned();
+    let sock = match std::os::unix::net::UnixDatagram::unbound() {
+        Ok(s) => s,
+        Err(e) => return log::warn!("sd_notify: {e}"),
+    };
+    let sent = if let Some(abstract_name) = path.strip_prefix('@') {
+        use std::os::linux::net::SocketAddrExt;
+        std::os::unix::net::SocketAddr::from_abstract_name(abstract_name)
+            .and_then(|a| sock.send_to_addr(b"READY=1", &a))
+    } else {
+        sock.send_to(b"READY=1", &path)
+    };
+    if let Err(e) = sent {
+        log::warn!("sd_notify: {e}");
+    }
 }
 
 struct Running {
@@ -142,7 +180,11 @@ fn main() -> ExitCode {
         Ok(f) => f,
         Err(e) => {
             eprintln!("hd60d: {e}");
-            return ExitCode::FAILURE;
+            eprintln!(
+                "hd60d: install it with scripts/fetch-firmware.sh (or /usr/share/hd60/fetch-firmware.sh)"
+            );
+            // Distinct code: the unit's RestartPreventExitStatus stops systemd from retrying.
+            return ExitCode::from(EXIT_NO_FIRMWARE);
         }
     };
     let (w, h, fps) = geometry(&args.mode).expect("validated mode");
@@ -170,7 +212,7 @@ fn main() -> ExitCode {
         },
         width: w,
         height: h,
-        prefer_hw_decode: !args.software_decode,
+        prefer_hw_decode: args.hw_decode,
     });
     let ring_len = (RATE * CHANNELS) as usize * AUDIO_BUFFER.as_millis() as usize / 1000;
     let audio_ring = Some(Arc::new(AudioRing::new(ring_len)));
@@ -189,12 +231,24 @@ fn main() -> ExitCode {
     } else {
         None
     };
+    // v4l2loopback only presents the device as a camera after the first frame: write the idle
+    // screen before telling systemd we're ready (WirePlumber probes right after).
+    {
+        let lines = status_lines(&Status::Idle);
+        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+        if let Err(e) = camera.write_frame(&render_status(w as usize, h as usize, &refs)) {
+            log::warn!("camera write: {e}");
+        }
+    }
+    notify_ready();
     let (mut camera_in_use, mut in_use) = (false, false);
     let (frame_tx, frame_rx) = std::sync::mpsc::sync_channel(2);
     let frames = FrameOut {
+        session: 0,
         tx: frame_tx,
         pool: Arc::new(Mutex::new(Vec::new())),
     };
+    let mut current_session = 0u64;
     let (ended_tx, ended_rx): (Sender<SessionEnd>, Receiver<SessionEnd>) = channel();
     let mut sessions: HashMap<u64, Running> = HashMap::new();
     let mut slots = SessionSlots::default();
@@ -203,7 +257,6 @@ fn main() -> ExitCode {
     let mut status_cache: Option<(Status, Vec<u8>)> = None;
     let mut last_shown: Option<Status> = Some(Status::Idle);
     let mut last_status_write = Instant::now() - STATUS_INTERVAL;
-    let mut last_frame_at = Instant::now();
     let frame_period = Duration::from_secs_f64(f64::from(fps.1) / f64::from(fps.0));
     let (mut taken, mut written, mut write_errors) = (0u32, 0u32, 0u32);
     let mut stats_at = Instant::now();
@@ -211,8 +264,13 @@ fn main() -> ExitCode {
     while !quit.load(Ordering::Relaxed) {
         let mut events = Vec::new();
         // Wake for each frame while live; otherwise often enough to keep status screens flowing.
+        let status_interval = if in_use {
+            STATUS_INTERVAL
+        } else {
+            IDLE_STATUS_INTERVAL
+        };
         let wait = if sup.showing_status().is_some() {
-            STATUS_INTERVAL / 2
+            status_interval / 2
         } else {
             frame_period * 2
         };
@@ -251,7 +309,6 @@ fn main() -> ExitCode {
                 let _ = r.thread.join();
             }
             if let Some(next) = slots.ended(id) {
-                last_frame_at = now;
                 sessions.insert(
                     next,
                     spawn_session(next, &cfg, &frames, &audio_ring, &ended_tx),
@@ -270,15 +327,14 @@ fn main() -> ExitCode {
             );
             (taken, written, write_errors, stats_at) = (0, 0, 0, now);
         }
-        if let Some((signal, _)) = &frame {
+        // Frames from a session that has since been replaced are dropped.
+        let frame = frame.filter(|(id, _, _)| *id == current_session);
+        if let Some((id, signal, _)) = &frame {
             taken += 1;
-            last_frame_at = now;
             if *signal == Signal::Live {
                 failures = 0;
             }
-            events.push(Event::Frame(*signal));
-        } else if !sessions.is_empty() && now.duration_since(last_frame_at) > FRAME_WATCHDOG {
-            events.push(Event::Frame(Signal::NoSignal));
+            events.push(Event::Frame(*id, *signal));
         }
         events.push(Event::Tick);
 
@@ -286,8 +342,8 @@ fn main() -> ExitCode {
             for cmd in sup.handle(ev, now) {
                 match cmd {
                     Command::StartSession(id) => {
+                        current_session = id;
                         if slots.request_start(id) {
-                            last_frame_at = now;
                             sessions.insert(
                                 id,
                                 spawn_session(id, &cfg, &frames, &audio_ring, &ended_tx),
@@ -324,13 +380,13 @@ fn main() -> ExitCode {
             last_shown = shown;
         }
         let result = match (sup.showing_status(), &frame) {
-            (None, Some((_, buf))) => {
+            (None, Some((_, _, buf))) => {
                 written += 1;
                 camera.write_frame(buf)
             }
             (None, None) => Ok(()),
             (Some(status), _) => {
-                if now.duration_since(last_status_write) >= STATUS_INTERVAL
+                if now.duration_since(last_status_write) >= status_interval
                     || status_cache.as_ref().is_none_or(|(s, _)| s != status)
                 {
                     if status_cache.as_ref().is_none_or(|(s, _)| s != status) {
@@ -350,7 +406,7 @@ fn main() -> ExitCode {
             write_errors += 1;
             log::warn!("camera write: {e}");
         }
-        if let Some((_, buf)) = frame {
+        if let Some((_, _, buf)) = frame {
             frames.pool.lock().expect("pool").push(buf);
         }
     }

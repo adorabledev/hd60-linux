@@ -27,6 +27,10 @@ pub enum FirmwareError {
     BadChecksum { offset: usize },
     #[error("firmware has no end-of-file record")]
     NoEofRecord,
+    #[error(
+        "no HD60 firmware found in this file (expected BeddoLibrary.dylib from Game Capture HD 2.11.x)"
+    )]
+    NotInLibrary,
 }
 
 /// A validated firmware image, split into the records sent one per bulk write.
@@ -78,6 +82,47 @@ impl Firmware {
     /// Whether this is the exact image the driver was tested with.
     pub fn is_tested(&self) -> bool {
         self.sha256 == TESTED_SHA256
+    }
+}
+
+/// Size of one record as stored in Elgato's BeddoLibrary.dylib:
+/// `len, pad, addr (u16 LE), type, data[16], checksum`.
+const LIBRARY_RECORD: usize = 22;
+/// The first stored record: extended linear address 0x7000 (load base 0x70000000).
+const LIBRARY_FIRST: [u8; 7] = [0x02, 0x00, 0x00, 0x00, 0x04, 0x70, 0x00];
+
+/// Extracts the bridge firmware from Elgato Game Capture HD's `BeddoLibrary.dylib` and returns
+/// it in the wire format the card expects (`len, addr_hi, addr_lo, type, data[len], checksum`).
+pub fn extract_from_library(lib: &[u8]) -> Result<Vec<u8>, FirmwareError> {
+    let start = lib
+        .windows(LIBRARY_FIRST.len())
+        .position(|w| w == LIBRARY_FIRST)
+        .ok_or(FirmwareError::NotInLibrary)?;
+    let mut out = Vec::new();
+    let mut offset = start;
+    loop {
+        let rec = lib
+            .get(offset..offset + LIBRARY_RECORD)
+            .ok_or(FirmwareError::Truncated { offset })?;
+        let len = usize::from(rec[0]);
+        if len > MAX_DATA || rec[1] != 0 {
+            return Err(FirmwareError::BadLength { offset });
+        }
+        let wire_start = out.len();
+        out.extend_from_slice(&[rec[0], rec[3], rec[2], rec[4]]);
+        out.extend_from_slice(&rec[5..5 + len]);
+        out.push(rec[21]);
+        if out[wire_start..]
+            .iter()
+            .fold(0u8, |a, b| a.wrapping_add(*b))
+            != 0
+        {
+            return Err(FirmwareError::BadChecksum { offset });
+        }
+        if rec[4] == TYPE_EOF {
+            return Ok(out);
+        }
+        offset += LIBRARY_RECORD;
     }
 }
 

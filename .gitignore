@@ -2,3 +2,4 @@
 firmware/
 *.ts
 /.superpowers/
+!tests/fixtures/*.ts

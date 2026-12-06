@@ -18,3 +18,26 @@ pipewire = { version = "0.10", features = ["v0_3_49"] }
 sha2 = "0.11.3"
 signal-hook = "0.4.6"
 thiserror = "2.0.21"
+
+[package.metadata.deb]
+name = "hd60-linux"
+maintainer = "adorabledev"
+extended-description = """\
+Userspace driver for the original Elgato Game Capture HD60 (USB 0fd9:005c): \
+the card appears as the camera "Elgato HD60" and the microphone "Elgato HD60 Audio", \
+started on demand, and can record its untouched H.264 stream. \
+The card's firmware is Elgato's and is fetched separately with /usr/share/hd60/fetch-firmware.sh."""
+depends = "$auto, v4l2loopback-dkms, curl, unzip"
+section = "video"
+maintainer-scripts = "packaging/deb/"
+assets = [
+    ["target/release/hd60", "usr/bin/", "755"],
+    ["target/release/hd60d", "usr/bin/", "755"],
+    ["udev/70-elgato-hd60.rules", "usr/lib/udev/rules.d/70-elgato-hd60.rules", "644"],
+    ["packaging/hd60-v4l2loopback.conf", "usr/lib/modprobe.d/hd60-v4l2loopback.conf", "644"],
+    ["packaging/hd60-v4l2loopback.modules-load", "usr/lib/modules-load.d/hd60-v4l2loopback.conf", "644"],
+    ["packaging/deb/hd60d.service", "usr/lib/systemd/user/hd60d.service", "644"],
+    ["scripts/fetch-firmware.sh", "usr/share/hd60/fetch-firmware.sh", "755"],
+    ["README.md", "usr/share/doc/hd60-linux/README.md", "644"],
+    ["THIRD_PARTY/hd60-macos-LICENSE", "usr/share/doc/hd60-linux/hd60-macos-LICENSE", "644"],
+]

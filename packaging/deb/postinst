@@ -1,0 +1,18 @@
+#!/bin/sh
+set -e
+if [ "$1" = configure ]; then
+    udevadm control --reload || true
+    modprobe v4l2loopback 2>/dev/null || true
+    udevadm trigger --action=add --sysname-match=video60 || true
+    udevadm trigger --action=change --subsystem-match=usb --attr-match=idVendor=0fd9 || true
+    systemctl --global enable hd60d.service || true
+    cat <<'MSG'
+
+hd60-linux installed. Two steps per user:
+  1. Fetch the card's firmware (it is Elgato's, so it isn't in this package):
+       /usr/share/hd60/fetch-firmware.sh
+  2. Start the service (it also starts automatically at your next login):
+       systemctl --user start hd60d.service && systemctl --user restart wireplumber.service
+
+MSG
+fi
