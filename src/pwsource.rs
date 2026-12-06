@@ -4,7 +4,6 @@ use crate::audio::{AudioRing, CHANNELS, RATE};
 use pipewire as pw;
 use pw::properties::properties;
 use pw::spa;
-use pw::stream::StreamState;
 use spa::pod::Pod;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -65,6 +64,30 @@ impl Drop for PipeWireSource {
     }
 }
 
+/// Which links leave our node (by id), learned from the registry.
+#[derive(Default)]
+struct LinkTracker {
+    node: Option<u32>,
+    /// link id -> output node id of every link seen (ours are counted once the node is known).
+    links: std::collections::HashMap<u32, Option<u32>>,
+}
+
+impl LinkTracker {
+    fn link_added(&mut self, id: u32, output_node: Option<u32>) {
+        self.links.insert(id, output_node);
+    }
+    fn removed(&mut self, id: u32) {
+        self.links.remove(&id);
+        if self.node == Some(id) {
+            self.node = None;
+        }
+    }
+    fn in_use(&self) -> bool {
+        self.node
+            .is_some_and(|n| self.links.values().any(|o| *o == Some(n)))
+    }
+}
+
 fn run(
     ring: Arc<AudioRing>,
     in_use: Arc<AtomicBool>,
@@ -87,15 +110,17 @@ fn run(
             *pw::keys::NODE_DESCRIPTION => DESCRIPTION,
             *pw::keys::NODE_LATENCY => LATENCY,
             *pw::keys::AUDIO_CHANNELS => "2",
+            // Never become the default microphone: apps that record "the default mic" (OBS's
+            // Mic/Aux, browsers) would otherwise latch onto it and keep the card running.
+            "priority.session" => "1",
+            "priority.driver" => "1",
         },
     )?;
     let stride = SAMPLE_BYTES * CHANNELS as usize;
-    let mut scratch: Vec<f32> = Vec::new();
+    // Room for PipeWire's largest quantum (8192 frames) so the RT callback never allocates.
+    let mut scratch: Vec<f32> = vec![0.0; 8192 * CHANNELS as usize];
     let _listener = stream
         .add_local_listener_with_user_data(())
-        .state_changed(move |_, _, _old, new| {
-            in_use.store(matches!(new, StreamState::Streaming), Ordering::Relaxed);
-        })
         .process(move |stream, _| {
             let Some(mut buffer) = stream.dequeue_buffer() else {
                 return;
@@ -114,8 +139,9 @@ fn run(
                     requested.min(capacity)
                 };
                 let slice = &mut slice[..frames * stride];
-                scratch.resize(frames * CHANNELS as usize, 0.0);
-                ring.pop_into(&mut scratch);
+                // Preallocated (see below); a quantum larger than that is clamped, never allocated here.
+                let frames = frames.min(scratch.len() / CHANNELS as usize);
+                ring.pop_into_realtime(&mut scratch[..frames * CHANNELS as usize]);
                 for (dst, s) in slice
                     .as_chunks_mut::<SAMPLE_BYTES>()
                     .0
@@ -160,6 +186,36 @@ fn run(
         pw::stream::StreamFlags::MAP_BUFFERS | pw::stream::StreamFlags::RT_PROCESS,
         &mut params,
     )?;
+
+    // "In use" = at least one link leaves our node. (Stream state is not usable for this: an
+    // unlinked stream node keeps running while anything else drives the graph.)
+    let registry = core.get_registry_rc()?;
+    let tracked = std::rc::Rc::new(std::cell::RefCell::new(LinkTracker::default()));
+    let (t_add, t_remove) = (tracked.clone(), tracked.clone());
+    let (flag_add, flag_remove) = (in_use.clone(), in_use);
+    let _registry_listener = registry
+        .add_listener_local()
+        .global(move |g| {
+            let Some(props) = g.props else { return };
+            let mut t = t_add.borrow_mut();
+            match g.type_ {
+                pw::types::ObjectType::Node if props.get("node.name") == Some(NODE_NAME) => {
+                    t.node = Some(g.id)
+                }
+                pw::types::ObjectType::Link => {
+                    let output = props.get("link.output.node").and_then(|v| v.parse().ok());
+                    t.link_added(g.id, output);
+                }
+                _ => {}
+            }
+            flag_add.store(t.in_use(), Ordering::Relaxed);
+        })
+        .global_remove(move |id| {
+            let mut t = t_remove.borrow_mut();
+            t.removed(id);
+            flag_remove.store(t.in_use(), Ordering::Relaxed);
+        })
+        .register();
 
     let ml = mainloop.clone();
     let _quit = quit.attach(mainloop.loop_(), move |()| ml.quit());

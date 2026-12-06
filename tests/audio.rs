@@ -74,3 +74,36 @@ fn decodes_mp2_tone_to_48k_stereo_float() {
     let peak = left.iter().fold(0f32, |m, v| m.max(v.abs()));
     assert!((0.08..=0.16).contains(&peak), "peak {peak}");
 }
+
+#[test]
+fn realtime_read_never_waits_for_the_writer() {
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+    let ring = Arc::new(AudioRing::new(1000));
+    ring.push(&[0.5; 8]);
+    let held = ring.clone();
+    let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+    let holder = std::thread::spawn(move || {
+        held.with_lock_held(|| {
+            locked_tx.send(()).unwrap();
+            std::thread::sleep(Duration::from_millis(300));
+        })
+    });
+    locked_rx.recv().unwrap();
+    let mut out = [9.0f32; 8];
+    let t = Instant::now();
+    let n = ring.pop_into_realtime(&mut out);
+    assert!(
+        t.elapsed() < Duration::from_millis(50),
+        "real-time read blocked for {:?}",
+        t.elapsed()
+    );
+    assert_eq!(n, 0);
+    assert_eq!(out, [0.0; 8], "contended read must output silence");
+    holder.join().unwrap();
+    assert_eq!(
+        ring.pop_into_realtime(&mut out),
+        8,
+        "audio is still there afterwards"
+    );
+}

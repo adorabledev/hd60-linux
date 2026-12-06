@@ -51,6 +51,28 @@ impl AudioRing {
         n
     }
 
+    /// Like [`pop_into`](Self::pop_into) but for PipeWire's real-time thread: it never waits.
+    /// If the capture thread holds the ring right now, this cycle plays silence instead.
+    pub fn pop_into_realtime(&self, out: &mut [f32]) -> usize {
+        let Ok(mut b) = self.buf.try_lock() else {
+            out.fill(0.0);
+            return 0;
+        };
+        let n = b.len().min(out.len()) & !1;
+        for (dst, src) in out.iter_mut().zip(b.drain(..n)) {
+            *dst = src;
+        }
+        out[n..].fill(0.0);
+        n
+    }
+
+    /// Runs `f` while holding the ring's lock (for tests of contention).
+    #[doc(hidden)]
+    pub fn with_lock_held(&self, f: impl FnOnce()) {
+        let _guard = self.buf.lock().expect("audio ring");
+        f();
+    }
+
     pub fn clear(&self) {
         self.buf.lock().expect("audio ring").clear();
     }

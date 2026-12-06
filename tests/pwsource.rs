@@ -48,11 +48,19 @@ fn apps_can_record_the_source_and_usage_is_reported() {
     }
     unsafe { libc::kill(rec.id() as i32, libc::SIGINT) };
     rec.wait().unwrap();
-    std::thread::sleep(Duration::from_millis(300));
     assert!(saw_use, "recording did not mark the source as in use");
+    // PipeWire suspends an unlinked node after its idle timeout (~5 s), not instantly.
+    let released = std::time::Instant::now();
+    while src.in_use() && released.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    eprintln!(
+        "source released {:?} after the recorder exited",
+        released.elapsed()
+    );
     assert!(
         !src.in_use(),
-        "source still in use after the recorder exited"
+        "source still in use 10 s after the recorder exited"
     );
     feeder.join().unwrap();
 
