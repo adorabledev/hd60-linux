@@ -6,6 +6,7 @@ pub mod firmware;
 #[rustfmt::skip]
 pub mod init_seq;
 pub mod ops;
+pub mod picture;
 pub mod protocol;
 pub mod recovery;
 pub mod session;
