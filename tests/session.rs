@@ -40,6 +40,7 @@ fn cfg() -> SessionConfig {
         input: &hd60::input::INPUTS[0],
         auto_input: false,
         input_recheck: hd60::session::INPUT_RECHECK,
+        input_events: None,
     }
 }
 
@@ -213,4 +214,60 @@ fn a_mid_session_format_change_is_followed() {
     let wrote = card.into_inner().calls.iter().any(|c| matches!(c, Call::CtrlOut { req: REQ_I2C_W, data, .. }
         if data.get(4..8) == Some(&[0xa9, 0x83, 0xdd, 0x7b][..]) && data.get(8..12) == Some(&encode_param(want)[..])));
     assert!(wrote, "the session did not follow the switch to 720p");
+}
+
+#[test]
+fn input_events_report_measurements_and_reconfiguration() {
+    use hd60::input::input;
+    use hd60::session::InputEvent;
+    use std::sync::{Arc, Mutex};
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let log = events.clone();
+    let mut card = unbooted_card();
+    card.transport_mut()
+        .receiver
+        .extend([(0x64, 0xb0), (0x63, 0x5c), (0x66, 0xba), (0x65, 0x95)]);
+    let mut c = cfg();
+    c.auto_input = true;
+    c.input_events = Some(Arc::new(move |e| log.lock().unwrap().push(e)));
+    run_session(
+        &mut card,
+        &mut chunks(1),
+        &c,
+        &mut |_| false,
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+    let got = events.lock().unwrap().clone();
+    let p720 = input("720p60").unwrap();
+    assert_eq!(
+        got,
+        [InputEvent::Measured(p720), InputEvent::Reconfiguring(p720)]
+    );
+}
+
+#[test]
+fn starting_with_the_remembered_format_sets_the_card_up_once() {
+    use hd60::input::input;
+    let mut card = unbooted_card();
+    card.transport_mut()
+        .receiver
+        .extend([(0x64, 0xb0), (0x63, 0x5c), (0x66, 0xba), (0x65, 0x95)]);
+    let mut c = cfg().with_input(input("720p60").unwrap());
+    c.auto_input = true;
+    run_session(
+        &mut card,
+        &mut chunks(1),
+        &c,
+        &mut |_| false,
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+    let fake = card.into_inner();
+    let shutdowns = fake
+        .calls
+        .iter()
+        .filter(|c| matches!(c, Call::CtrlOut { req: REQ_I2C_W, data, .. } if data.get(4..) == Some(&PROBE[..])))
+        .count();
+    assert_eq!(shutdowns, 1, "only the final shutdown: no reconfiguration");
 }

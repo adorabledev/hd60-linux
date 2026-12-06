@@ -77,5 +77,8 @@ fn only_the_cards_own_zero_black_is_blank() {
     // Measured: HDCP blanking is luma 0 on every pixel; a black desktop is 16 with UI at 235.
     assert_eq!(classify(&frame(|_, _| 0), W, H), Signal::Blank);
     assert_eq!(classify(&frame(|_, _| 3), W, H), Signal::Blank);
-    assert_eq!(classify(&frame(|x, y| if x == 0 || y == 0 { 235 } else { 16 }), W, H), Signal::Live);
+    assert_eq!(
+        classify(&frame(|x, y| if x == 0 || y == 0 { 235 } else { 16 }), W, H),
+        Signal::Live
+    );
 }
