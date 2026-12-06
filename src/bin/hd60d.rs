@@ -2,13 +2,15 @@
 //! runs the card while any app streams from it.
 
 use clap::Parser;
-use hd60::capture::{self, CaptureConfig, FrameOut, error_message, geometry};
+use hd60::audio::{AudioDecoder, AudioRing, CHANNELS, RATE};
+use hd60::capture::{self, AudioSink, CaptureConfig, FrameOut, error_message, geometry};
 use hd60::device::DeviceError;
 use hd60::firmware::{self, Firmware};
 use hd60::init_seq::{MODES, mode};
 use hd60::loopback::Loopback;
 use hd60::picture::{Signal, render_status};
 use hd60::protocol::MAX_BITRATE_KBPS;
+use hd60::pwsource::PipeWireSource;
 use hd60::session::SessionConfig;
 use hd60::supervisor::{Command, Event, SessionSlots, Status, Supervisor, SupervisorConfig};
 use std::collections::HashMap;
@@ -22,6 +24,8 @@ use std::time::{Duration, Instant};
 
 /// Status screens are rewritten this often so the camera stays alive (≥5 fps).
 const STATUS_INTERVAL: Duration = Duration::from_millis(100);
+/// Audio buffered between the card and PipeWire at most (older audio is dropped).
+const AUDIO_BUFFER: Duration = Duration::from_millis(100);
 /// A running session that produces no frame for this long counts as "no signal".
 const FRAME_WATCHDOG: Duration = Duration::from_secs(3);
 
@@ -84,19 +88,35 @@ fn status_lines(s: &Status) -> Vec<String> {
 /// A finished capture session: its id and outcome.
 type SessionEnd = (u64, Result<(), DeviceError>);
 
+fn audio_sink(ring: &Option<Arc<AudioRing>>) -> Option<AudioSink> {
+    let ring = ring.clone()?;
+    let mut dec = match AudioDecoder::new() {
+        Ok(d) => d,
+        Err(e) => {
+            log::warn!("no audio: {e}");
+            return None;
+        }
+    };
+    Some(Box::new(move |pes| {
+        let _ = dec.decode(&pes.data, &mut |samples| ring.push(samples));
+    }))
+}
+
 fn spawn_session(
     id: u64,
     cfg: &Arc<CaptureConfig>,
     frames: &FrameOut,
+    audio: &Option<Arc<AudioRing>>,
     ended: &Sender<SessionEnd>,
 ) -> Running {
     log::info!("starting card session {id}");
+    let audio = audio.clone();
     let stop = Arc::new(AtomicBool::new(false));
     let (cfg, frames, tx, s) = (cfg.clone(), frames.clone(), ended.clone(), stop.clone());
     let thread = std::thread::Builder::new()
         .name(format!("hd60-session-{id}"))
         .spawn(move || {
-            let r = capture::run(&cfg, &s, &frames, None);
+            let r = capture::run(&cfg, &s, &frames, audio_sink(&audio));
             let _ = tx.send((id, r));
         })
         .expect("spawn session thread");
@@ -152,6 +172,24 @@ fn main() -> ExitCode {
         height: h,
         prefer_hw_decode: !args.software_decode,
     });
+    let ring_len = (RATE * CHANNELS) as usize * AUDIO_BUFFER.as_millis() as usize / 1000;
+    let audio_ring = Some(Arc::new(AudioRing::new(ring_len)));
+    let audio_source = match PipeWireSource::start(audio_ring.clone().expect("ring")) {
+        Ok(src) => {
+            log::info!("audio source \"{}\" ready", hd60::pwsource::DESCRIPTION);
+            Some(src)
+        }
+        Err(e) => {
+            log::warn!("no PipeWire audio source ({e}); video only");
+            None
+        }
+    };
+    let audio_ring = if audio_source.is_some() {
+        audio_ring
+    } else {
+        None
+    };
+    let (mut camera_in_use, mut in_use) = (false, false);
     let (frame_tx, frame_rx) = std::sync::mpsc::sync_channel(2);
     let frames = FrameOut {
         tx: frame_tx,
@@ -183,10 +221,30 @@ fn main() -> ExitCode {
         match camera.poll_usage(Duration::ZERO) {
             Ok(Some(u)) => {
                 log::info!("camera {}", if u { "opened by an app" } else { "released" });
-                events.push(Event::Usage(u));
+                camera_in_use = u;
             }
             Ok(None) => {}
             Err(e) => log::warn!("usage poll: {e}"),
+        }
+        let audio_in_use = audio_source.as_ref().is_some_and(PipeWireSource::in_use);
+        if (camera_in_use || audio_in_use) != in_use {
+            in_use = camera_in_use || audio_in_use;
+            let who = if camera_in_use && audio_in_use {
+                "camera and audio"
+            } else if camera_in_use {
+                "camera"
+            } else {
+                "audio"
+            };
+            log::info!(
+                "{}",
+                if in_use {
+                    format!("card needed by {who}")
+                } else {
+                    "card no longer needed".into()
+                }
+            );
+            events.push(Event::Usage(in_use));
         }
         while let Ok((id, result)) = ended_rx.try_recv() {
             if let Some(r) = sessions.remove(&id) {
@@ -194,7 +252,10 @@ fn main() -> ExitCode {
             }
             if let Some(next) = slots.ended(id) {
                 last_frame_at = now;
-                sessions.insert(next, spawn_session(next, &cfg, &frames, &ended_tx));
+                sessions.insert(
+                    next,
+                    spawn_session(next, &cfg, &frames, &audio_ring, &ended_tx),
+                );
             }
             let result = result.map_err(|e| {
                 failures = hd60::recovery::next_attempt(failures, &e, false);
@@ -227,7 +288,10 @@ fn main() -> ExitCode {
                     Command::StartSession(id) => {
                         if slots.request_start(id) {
                             last_frame_at = now;
-                            sessions.insert(id, spawn_session(id, &cfg, &frames, &ended_tx));
+                            sessions.insert(
+                                id,
+                                spawn_session(id, &cfg, &frames, &audio_ring, &ended_tx),
+                            );
                         } else {
                             log::info!(
                                 "session {id} waits for the previous one to release the card"
@@ -235,6 +299,9 @@ fn main() -> ExitCode {
                         }
                     }
                     Command::StopSession(id) => {
+                        if let Some(ring) = &audio_ring {
+                            ring.clear();
+                        }
                         if slots.request_stop(id) {
                             log::info!("stopping card session {id}");
                             if let Some(r) = sessions.get(&id) {

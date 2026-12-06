@@ -112,8 +112,10 @@ impl AudioDecoder {
             let n = self.converted.samples() * CHANNELS as usize;
             let bytes = &self.converted.data(0)[..n * 4];
             let samples: Vec<f32> = bytes
-                .chunks_exact(4)
-                .map(|b| f32::from_ne_bytes(b.try_into().expect("4 bytes")))
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|b| f32::from_ne_bytes(*b))
                 .collect();
             on_samples(&samples);
         }

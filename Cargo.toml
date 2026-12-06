@@ -14,7 +14,7 @@ font8x8 = "0.3.1"
 libc = "0.2.191"
 log = "0.4.35"
 nusb = "0.2.9"
-pipewire = "0.10"
+pipewire = { version = "0.10", features = ["v0_3_49"] }
 sha2 = "0.11.3"
 signal-hook = "0.4.6"
 thiserror = "2.0.21"
