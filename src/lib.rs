@@ -5,6 +5,7 @@ pub mod fake;
 pub mod firmware;
 #[rustfmt::skip]
 pub mod init_seq;
+pub mod loopback;
 pub mod ops;
 pub mod picture;
 pub mod protocol;
