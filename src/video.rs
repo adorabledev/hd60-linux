@@ -16,6 +16,14 @@ pub enum VideoError {
 
 static INIT: Once = Once::new();
 
+/// Initialises FFmpeg once per process (and silences its own logging).
+pub fn init_ffmpeg() {
+    INIT.call_once(|| {
+        ff::init().expect("FFmpeg initialises");
+        ff::log::set_level(ff::log::Level::Fatal);
+    });
+}
+
 pub struct VideoDecoder {
     dec: ff::decoder::Video,
     backend: &'static str,
@@ -31,10 +39,7 @@ pub struct VideoDecoder {
 impl VideoDecoder {
     /// A decoder producing `out_w`×`out_h` YUYV frames. With `prefer_hw`, NVDEC is tried first.
     pub fn new(out_w: u32, out_h: u32, prefer_hw: bool) -> Result<Self, VideoError> {
-        INIT.call_once(|| {
-            ff::init().expect("FFmpeg initialises");
-            ff::log::set_level(ff::log::Level::Fatal);
-        });
+        init_ffmpeg();
         let candidates: &[&'static str] = if prefer_hw {
             &["h264_cuvid", "h264"]
         } else {

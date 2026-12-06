@@ -248,7 +248,12 @@ fn main() -> ExitCode {
 
         let shown = sup.showing_status().cloned();
         if shown != last_shown {
-            log::info!("camera now shows: {}", shown.as_ref().map_or("live picture".to_string(), |s| format!("{s:?}")));
+            log::info!(
+                "camera now shows: {}",
+                shown
+                    .as_ref()
+                    .map_or("live picture".to_string(), |s| format!("{s:?}"))
+            );
             last_shown = shown;
         }
         let result = match (sup.showing_status(), &frame) {
