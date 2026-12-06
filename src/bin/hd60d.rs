@@ -22,8 +22,10 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-/// Status screens are rewritten this often so the camera stays alive (≥5 fps).
+/// Status screens are rewritten this often while an app watches (≥5 fps keeps it responsive)...
 const STATUS_INTERVAL: Duration = Duration::from_millis(100);
+/// ...and this often while nobody does, to keep the device a camera at almost no cost.
+const IDLE_STATUS_INTERVAL: Duration = Duration::from_secs(1);
 /// Audio buffered between the card and PipeWire at most (older audio is dropped).
 const AUDIO_BUFFER: Duration = Duration::from_millis(100);
 /// A running session that produces no frame for this long counts as "no signal".
@@ -123,6 +125,29 @@ fn spawn_session(
     Running { stop, thread }
 }
 
+/// Tells systemd (Type=notify) that the camera is open, so units ordered after hd60d (WirePlumber)
+/// see /dev/video60 as a camera. A no-op when not started by systemd.
+fn notify_ready() {
+    let Some(path) = std::env::var_os("NOTIFY_SOCKET") else {
+        return;
+    };
+    let path = path.to_string_lossy().into_owned();
+    let sock = match std::os::unix::net::UnixDatagram::unbound() {
+        Ok(s) => s,
+        Err(e) => return log::warn!("sd_notify: {e}"),
+    };
+    let sent = if let Some(abstract_name) = path.strip_prefix('@') {
+        use std::os::linux::net::SocketAddrExt;
+        std::os::unix::net::SocketAddr::from_abstract_name(abstract_name)
+            .and_then(|a| sock.send_to_addr(b"READY=1", &a))
+    } else {
+        sock.send_to(b"READY=1", &path)
+    };
+    if let Err(e) = sent {
+        log::warn!("sd_notify: {e}");
+    }
+}
+
 struct Running {
     stop: Arc<AtomicBool>,
     thread: JoinHandle<()>,
@@ -189,6 +214,16 @@ fn main() -> ExitCode {
     } else {
         None
     };
+    // v4l2loopback only presents the device as a camera after the first frame: write the idle
+    // screen before telling systemd we're ready (WirePlumber probes right after).
+    {
+        let lines = status_lines(&Status::Idle);
+        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+        if let Err(e) = camera.write_frame(&render_status(w as usize, h as usize, &refs)) {
+            log::warn!("camera write: {e}");
+        }
+    }
+    notify_ready();
     let (mut camera_in_use, mut in_use) = (false, false);
     let (frame_tx, frame_rx) = std::sync::mpsc::sync_channel(2);
     let frames = FrameOut {
@@ -211,8 +246,13 @@ fn main() -> ExitCode {
     while !quit.load(Ordering::Relaxed) {
         let mut events = Vec::new();
         // Wake for each frame while live; otherwise often enough to keep status screens flowing.
+        let status_interval = if in_use {
+            STATUS_INTERVAL
+        } else {
+            IDLE_STATUS_INTERVAL
+        };
         let wait = if sup.showing_status().is_some() {
-            STATUS_INTERVAL / 2
+            status_interval / 2
         } else {
             frame_period * 2
         };
@@ -330,7 +370,7 @@ fn main() -> ExitCode {
             }
             (None, None) => Ok(()),
             (Some(status), _) => {
-                if now.duration_since(last_status_write) >= STATUS_INTERVAL
+                if now.duration_since(last_status_write) >= status_interval
                     || status_cache.as_ref().is_none_or(|(s, _)| s != status)
                 {
                     if status_cache.as_ref().is_none_or(|(s, _)| s != status) {

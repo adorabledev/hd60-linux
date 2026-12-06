@@ -30,7 +30,24 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
+enum FirmwareCmd {
+    /// Extract the firmware from Elgato's BeddoLibrary.dylib (or `-` for stdin) and install it.
+    Install {
+        /// BeddoLibrary.dylib from Game Capture HD 2.11.14 for macOS, or an extracted image.
+        source: PathBuf,
+        /// Where to install (default: $XDG_DATA_HOME/hd60/hd60-bridge.bin).
+        #[arg(long)]
+        to: Option<PathBuf>,
+    },
+    /// Show whether firmware is installed and whether it is the tested image.
+    Status,
+}
+
+#[derive(Subcommand)]
 enum Cmd {
+    /// Manage the card's firmware (Elgato's; not shipped with this project).
+    #[command(subcommand)]
+    Firmware(FirmwareCmd),
     /// Record the card's untouched H.264/MPEG-TS stream (Ctrl+C to stop).
     Record {
         /// Output mode, produced by the card's hardware scaler.
@@ -61,14 +78,94 @@ fn mode_name(s: &str) -> Result<String, String> {
     }
 }
 
+fn firmware_cmd(cmd: FirmwareCmd) -> ExitCode {
+    match cmd {
+        FirmwareCmd::Status => {
+            let path = firmware::default_path();
+            match Firmware::load(&path) {
+                Ok(fw) if fw.is_tested() => {
+                    println!(
+                        "{}: tested image ({} records)",
+                        path.display(),
+                        fw.records.len()
+                    )
+                }
+                Ok(fw) => println!(
+                    "{}: valid but untested image (sha256 {})",
+                    path.display(),
+                    fw.sha256
+                ),
+                Err(e) => {
+                    println!("{e}");
+                    return ExitCode::FAILURE;
+                }
+            }
+            ExitCode::SUCCESS
+        }
+        FirmwareCmd::Install { source, to } => {
+            let bytes = if source.as_os_str() == "-" {
+                let mut b = Vec::new();
+                std::io::Read::read_to_end(&mut std::io::stdin(), &mut b).map(|_| b)
+            } else {
+                std::fs::read(&source)
+            };
+            let bytes = match bytes {
+                Ok(b) => b,
+                Err(e) => {
+                    eprintln!("hd60: cannot read {}: {e}", source.display());
+                    return ExitCode::FAILURE;
+                }
+            };
+            // Accept an already-extracted image as well as the library itself.
+            let image = match Firmware::parse(&bytes) {
+                Ok(_) => Ok(bytes),
+                Err(_) => firmware::extract_from_library(&bytes),
+            };
+            let (image, fw) = match image.and_then(|img| Firmware::parse(&img).map(|fw| (img, fw)))
+            {
+                Ok(x) => x,
+                Err(e) => {
+                    eprintln!("hd60: {e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            let dest = to.unwrap_or_else(firmware::default_path);
+            if let Some(dir) = dest.parent()
+                && let Err(e) = std::fs::create_dir_all(dir)
+            {
+                eprintln!("hd60: cannot create {}: {e}", dir.display());
+                return ExitCode::FAILURE;
+            }
+            if let Err(e) = std::fs::write(&dest, &image) {
+                eprintln!("hd60: cannot write {}: {e}", dest.display());
+                return ExitCode::FAILURE;
+            }
+            let note = if fw.is_tested() {
+                "the tested image"
+            } else {
+                "NOT the tested image; it may not work"
+            };
+            println!(
+                "installed {} ({} records, {note})",
+                dest.display(),
+                fw.records.len()
+            );
+            ExitCode::SUCCESS
+        }
+    }
+}
+
 fn main() -> ExitCode {
-    let Cmd::Record {
-        mode: mode_arg,
-        bitrate,
-        firmware: fw_path,
-        output,
-        verbose,
-    } = Cli::parse().cmd;
+    let (mode_arg, bitrate, fw_path, output, verbose) = match Cli::parse().cmd {
+        Cmd::Firmware(f) => return firmware_cmd(f),
+        Cmd::Record {
+            mode,
+            bitrate,
+            firmware,
+            output,
+            verbose,
+        } => (mode, bitrate, firmware, output, verbose),
+    };
     env_logger::Builder::new()
         .filter_level(if verbose {
             log::LevelFilter::Info
