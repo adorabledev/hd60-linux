@@ -59,6 +59,7 @@ to **HDMI IN** and anything you want to watch on with no delay to **HDMI OUT**.
   ```sh
   hd60 record -o capture.ts            # Ctrl+C to stop; ~270 MB/min at the default bitrate
   hd60 record -m 720p60 -b 20000 -o small.ts
+  hd60 record --input 720p50 -o x.ts  # force an input format instead of measuring it
   ffmpeg -i capture.ts -c copy capture.mp4
   ```
 
@@ -73,8 +74,9 @@ checks, at a fraction of the CPU. `hd60d --help` lists the service options (outp
   off (PS4: *Settings › System › Enable HDCP*; PS5: *Settings › System › HDMI*) and then **unplug and
   replug the HDMI cable**: the console only applies it on a new HDMI connection. This project does
   not and will not bypass HDCP.
-- **Input format:** only **1080p** inputs (60/59.94/50/30/25 Hz) are supported; 720p and 576p
-  inputs give a black picture. Set the source to 1080p.
+- **Input format:** 1080p (60/59.94/50/30/25 Hz), 720p (60/59.94/50 Hz) and 576p50 inputs are
+  detected automatically (720p and 576p are captured at 1280×720). 480p and 1080i are not
+  supported yet.
 - **No HDMI signal:** the card only notices a newly connected source when it (re)starts; the camera
   retries automatically every few seconds.
 

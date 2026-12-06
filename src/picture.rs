@@ -11,7 +11,7 @@ pub enum Signal {
     Live,
     /// The card's flat-grey "no input" screen.
     NoSignal,
-    /// Flat black: HDCP, or an input format the card wasn't set up for.
+    /// The card's own luma-0 black: HDCP, or an input format it wasn't set up for.
     Blank,
 }
 
@@ -19,7 +19,8 @@ pub enum Signal {
 const SAMPLES: usize = 4096;
 /// A card screen is flat: the 2nd–98th percentile spread stays within this.
 const FLAT_SPREAD: u8 = 6;
-const BLANK_MAX: u8 = 24;
+/// The card blanks to luma 0 exactly; video-range black (16) is real content.
+const BLANK_MAX: u8 = 4;
 const NO_SIGNAL_LUMA: std::ops::RangeInclusive<u8> = 25..=33;
 
 /// Classifies a YUYV frame of `width`×`height`.

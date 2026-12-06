@@ -53,3 +53,41 @@ fn unit_follows_pipewire_restarts() {
     .unwrap();
     assert!(unit.contains("PartOf=pipewire.service"));
 }
+
+#[test]
+fn record_accepts_auto_input() {
+    let out = Command::new(env!("CARGO_BIN_EXE_hd60"))
+        .args([
+            "record",
+            "--input",
+            "auto",
+            "--firmware",
+            "/nonexistent/fw.bin",
+            "-o",
+            "/dev/null",
+        ])
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!err.contains("invalid value"), "argument rejected: {err}");
+    assert!(
+        err.contains("firmware"),
+        "expected to get as far as loading firmware: {err}"
+    );
+}
+
+#[test]
+fn daemon_accepts_auto_and_named_inputs() {
+    for input in ["auto", "720p50"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_hd60d"))
+            .args(["--input", input, "--firmware", "/nonexistent/fw.bin"])
+            .output()
+            .unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(3),
+            "--input {input}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}

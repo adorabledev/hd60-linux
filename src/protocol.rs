@@ -107,3 +107,10 @@ impl EncoderSettings {
         Ok((reg, value))
     }
 }
+
+/// Inverse of [`encode_param`].
+pub fn decode_param(d: [u8; 4]) -> u32 {
+    let hi = u32::from(d[0] ^ 0xe1) | u32::from(d[1] ^ 0xfe) << 8;
+    let lo = u32::from(d[2] ^ 0xc7) | u32::from(d[3] ^ 0x3a) << 8;
+    hi << 16 | lo
+}

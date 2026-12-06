@@ -18,7 +18,8 @@ fn frame(y: impl Fn(usize, usize) -> u8) -> Vec<u8> {
 #[test]
 fn classifies_card_screens() {
     assert_eq!(classify(&frame(|_, _| 0), W, H), Signal::Blank);
-    assert_eq!(classify(&frame(|_, _| 16), W, H), Signal::Blank); // video-range black
+    // Video-range black (16) is real content (a black screen), not the card blanking (0).
+    assert_eq!(classify(&frame(|_, _| 16), W, H), Signal::Live);
     assert_eq!(classify(&frame(|_, _| 29), W, H), Signal::NoSignal);
     assert_eq!(
         classify(&frame(|x, _| (x * 255 / W) as u8), W, H),
@@ -69,4 +70,12 @@ fn long_lines_and_unicode_do_not_panic() {
     let long = "x".repeat(500);
     let f = render_status(W, H, &[&long, "Starting…", "ß ✓ 日本"]);
     assert_eq!(f.len(), W * H * 2);
+}
+
+#[test]
+fn only_the_cards_own_zero_black_is_blank() {
+    // Measured: HDCP blanking is luma 0 on every pixel; a black desktop is 16 with UI at 235.
+    assert_eq!(classify(&frame(|_, _| 0), W, H), Signal::Blank);
+    assert_eq!(classify(&frame(|_, _| 3), W, H), Signal::Blank);
+    assert_eq!(classify(&frame(|x, y| if x == 0 || y == 0 { 235 } else { 16 }), W, H), Signal::Live);
 }

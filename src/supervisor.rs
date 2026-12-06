@@ -72,6 +72,9 @@ enum Session {
         bad_since: Option<Instant>,
         started: Instant,
         last_frame: Option<Instant>,
+        /// The session has shown a live picture: later black frames are content (fades,
+        /// loading screens), not an HDCP-blanked input.
+        seen_live: bool,
     },
     Waiting {
         until: Instant,
@@ -123,13 +126,21 @@ impl Supervisor {
                     id,
                     bad_since,
                     last_frame,
+                    seen_live,
                     ..
                 } = &mut self.session
                     && *id == frame_id
                 {
                     *last_frame = Some(now);
+                    // Black after a live picture is content, not a blanked input.
+                    let signal = if signal == Signal::Blank && *seen_live {
+                        Signal::Live
+                    } else {
+                        signal
+                    };
                     match signal {
                         Signal::Live => {
+                            *seen_live = true;
                             *bad_since = None;
                             self.status = None;
                         }
@@ -226,6 +237,7 @@ impl Supervisor {
             bad_since: None,
             started: now,
             last_frame: None,
+            seen_live: false,
         };
         self.status = Some(status);
         out.push(Command::StartSession(id));

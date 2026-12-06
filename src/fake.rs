@@ -39,6 +39,12 @@ pub struct FakeCard {
     pub fail_at_call: Option<usize>,
     pub i2c_reads: VecDeque<u8>,
     pub shutdown_ok_after: usize,
+    /// HDMI receiver registers readable through the encoder bridge (`9d cd <reg>`).
+    pub receiver: std::collections::HashMap<u8, u8>,
+    /// After this many receiver reads, the receiver registers change to the given values.
+    pub receiver_after: Option<(usize, std::collections::HashMap<u8, u8>)>,
+    receiver_reads: usize,
+    last_receiver_reg: Option<u8>,
     probes: usize,
     last_write_was_probe: bool,
 }
@@ -78,6 +84,22 @@ impl Transport for FakeCard {
             REQ_ID if self.booted => Ok(vec![0xd9, 0x0f, 0x5c, 0x00]),
             REQ_ID => Err(UsbError::Stall),
             REQ_STATUS => Ok(vec![0x00, 0x01]),
+            REQ_I2C_R
+                if self
+                    .last_receiver_reg
+                    .is_some_and(|r| self.receiver.contains_key(&r)) =>
+            {
+                let value = self.receiver[&self.last_receiver_reg.expect("checked")];
+                self.receiver_reads += 1;
+                if self
+                    .receiver_after
+                    .as_ref()
+                    .is_some_and(|(n, _)| *n == self.receiver_reads)
+                {
+                    self.receiver = self.receiver_after.take().expect("checked").1;
+                }
+                Ok(vec![value; len])
+            }
             REQ_I2C_R if self.last_write_was_probe => {
                 let ack = self.probes >= self.shutdown_ok_after;
                 Ok(if ack {
@@ -107,6 +129,10 @@ impl Transport for FakeCard {
             data: data.to_vec(),
         })?;
         if req == REQ_I2C_W {
+            self.last_receiver_reg = match data.get(4..) {
+                Some([0x9d, 0xcd, reg]) => Some(*reg),
+                _ => None,
+            };
             self.last_write_was_probe = data.get(4..) == Some(&SHUTDOWN_PROBE[..]);
             if self.last_write_was_probe {
                 self.probes += 1;
