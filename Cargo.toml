@@ -9,8 +9,12 @@ repository = "https://github.com/adorabledev/hd60-linux"
 [dependencies]
 clap = { version = "4.6.10", features = ["derive"] }
 env_logger = "0.11.12"
+ffmpeg-next = "9.1"
+font8x8 = "0.3.1"
+libc = "0.2.191"
 log = "0.4.35"
 nusb = "0.2.9"
+pipewire = { version = "0.10", features = ["v0_3_49"] }
 sha2 = "0.11.3"
 signal-hook = "0.4.6"
 thiserror = "2.0.21"

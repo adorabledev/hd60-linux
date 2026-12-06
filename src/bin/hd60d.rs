@@ -1,0 +1,366 @@
+//! `hd60d`: the Elgato HD60 as a camera. Writes status screens to the v4l2loopback device and
+//! runs the card while any app streams from it.
+
+use clap::Parser;
+use hd60::audio::{AudioDecoder, AudioRing, CHANNELS, RATE};
+use hd60::capture::{self, AudioSink, CaptureConfig, FrameOut, error_message, geometry};
+use hd60::device::DeviceError;
+use hd60::firmware::{self, Firmware};
+use hd60::init_seq::{MODES, mode};
+use hd60::loopback::Loopback;
+use hd60::picture::{Signal, render_status};
+use hd60::protocol::MAX_BITRATE_KBPS;
+use hd60::pwsource::PipeWireSource;
+use hd60::session::SessionConfig;
+use hd60::supervisor::{Command, Event, SessionSlots, Status, Supervisor, SupervisorConfig};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+/// Status screens are rewritten this often so the camera stays alive (≥5 fps).
+const STATUS_INTERVAL: Duration = Duration::from_millis(100);
+/// Audio buffered between the card and PipeWire at most (older audio is dropped).
+const AUDIO_BUFFER: Duration = Duration::from_millis(100);
+/// A running session that produces no frame for this long counts as "no signal".
+const FRAME_WATCHDOG: Duration = Duration::from_secs(3);
+
+#[derive(Parser)]
+#[command(
+    version,
+    about = "Elgato HD60 (0fd9:005c) as a V4L2 camera, started on demand"
+)]
+struct Args {
+    /// Output mode, produced by the card's hardware scaler.
+    #[arg(short, long, default_value = "1080p60", value_parser = mode_name)]
+    mode: String,
+    /// Average bitrate in kbit/s (1-40000); default: Elgato's (~40000).
+    #[arg(short, long, value_parser = clap::value_parser!(u32).range(1..=MAX_BITRATE_KBPS as i64))]
+    bitrate: Option<u32>,
+    /// Firmware image (default: $XDG_DATA_HOME/hd60/hd60-bridge.bin).
+    #[arg(long)]
+    firmware: Option<PathBuf>,
+    /// v4l2loopback device to publish on.
+    #[arg(long, default_value = "/dev/video60")]
+    device: PathBuf,
+    /// Decode on the CPU even if NVDEC is available.
+    #[arg(long)]
+    software_decode: bool,
+    /// Print progress.
+    #[arg(short, long)]
+    verbose: bool,
+}
+
+fn mode_name(s: &str) -> Result<String, String> {
+    mode(s).map(|m| m.name.to_string()).ok_or_else(|| {
+        format!(
+            "one of: {}",
+            MODES.iter().map(|m| m.name).collect::<Vec<_>>().join(", ")
+        )
+    })
+}
+
+fn status_lines(s: &Status) -> Vec<String> {
+    let mut l = vec!["Elgato HD60".to_string()];
+    match s {
+        Status::Idle | Status::Starting => l.push("Starting…".into()),
+        Status::NoSignal => {
+            l.push("No HDMI signal".into());
+            l.push("Check the source is on and connected to HDMI IN".into());
+        }
+        Status::Blank => {
+            l.push("Picture is blank".into());
+            l.push("Turn HDCP off on the console, then replug HDMI".into());
+            l.push("Only 1080p inputs are supported".into());
+        }
+        Status::Error(msg) => {
+            l.push("Card error".into());
+            l.push(msg.clone());
+        }
+    }
+    l
+}
+
+/// A finished capture session: its id and outcome.
+type SessionEnd = (u64, Result<(), DeviceError>);
+
+fn audio_sink(ring: &Option<Arc<AudioRing>>) -> Option<AudioSink> {
+    let ring = ring.clone()?;
+    let mut dec = match AudioDecoder::new() {
+        Ok(d) => d,
+        Err(e) => {
+            log::warn!("no audio: {e}");
+            return None;
+        }
+    };
+    Some(Box::new(move |pes| {
+        let _ = dec.decode(&pes.data, &mut |samples| ring.push(samples));
+    }))
+}
+
+fn spawn_session(
+    id: u64,
+    cfg: &Arc<CaptureConfig>,
+    frames: &FrameOut,
+    audio: &Option<Arc<AudioRing>>,
+    ended: &Sender<SessionEnd>,
+) -> Running {
+    log::info!("starting card session {id}");
+    let audio = audio.clone();
+    let stop = Arc::new(AtomicBool::new(false));
+    let (cfg, frames, tx, s) = (cfg.clone(), frames.clone(), ended.clone(), stop.clone());
+    let thread = std::thread::Builder::new()
+        .name(format!("hd60-session-{id}"))
+        .spawn(move || {
+            let r = capture::run(&cfg, &s, &frames, audio_sink(&audio));
+            let _ = tx.send((id, r));
+        })
+        .expect("spawn session thread");
+    Running { stop, thread }
+}
+
+struct Running {
+    stop: Arc<AtomicBool>,
+    thread: JoinHandle<()>,
+}
+
+fn main() -> ExitCode {
+    let args = Args::parse();
+    env_logger::Builder::new()
+        .filter_level(if args.verbose {
+            log::LevelFilter::Info
+        } else {
+            log::LevelFilter::Warn
+        })
+        .init();
+    let fw_path = args.firmware.clone().unwrap_or_else(firmware::default_path);
+    let firmware = match Firmware::load(&fw_path) {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("hd60d: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let (w, h, fps) = geometry(&args.mode).expect("validated mode");
+    let mut camera = match Loopback::open(&args.device, w, h, fps) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!(
+                "hd60d: cannot open {}: {e} (is v4l2loopback loaded? see packaging/)",
+                args.device.display()
+            );
+            return ExitCode::FAILURE;
+        }
+    };
+    let quit = Arc::new(AtomicBool::new(false));
+    for sig in [signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM] {
+        signal_hook::flag::register(sig, Arc::clone(&quit)).expect("signal handler");
+    }
+    log::info!("publishing {w}x{h} on {}", args.device.display());
+
+    let cfg = Arc::new(CaptureConfig {
+        session: SessionConfig {
+            mode: mode(&args.mode).expect("validated"),
+            bitrate_kbps: args.bitrate,
+            firmware,
+        },
+        width: w,
+        height: h,
+        prefer_hw_decode: !args.software_decode,
+    });
+    let ring_len = (RATE * CHANNELS) as usize * AUDIO_BUFFER.as_millis() as usize / 1000;
+    let audio_ring = Some(Arc::new(AudioRing::new(ring_len)));
+    let audio_source = match PipeWireSource::start(audio_ring.clone().expect("ring")) {
+        Ok(src) => {
+            log::info!("audio source \"{}\" ready", hd60::pwsource::DESCRIPTION);
+            Some(src)
+        }
+        Err(e) => {
+            log::warn!("no PipeWire audio source ({e}); video only");
+            None
+        }
+    };
+    let audio_ring = if audio_source.is_some() {
+        audio_ring
+    } else {
+        None
+    };
+    let (mut camera_in_use, mut in_use) = (false, false);
+    let (frame_tx, frame_rx) = std::sync::mpsc::sync_channel(2);
+    let frames = FrameOut {
+        tx: frame_tx,
+        pool: Arc::new(Mutex::new(Vec::new())),
+    };
+    let (ended_tx, ended_rx): (Sender<SessionEnd>, Receiver<SessionEnd>) = channel();
+    let mut sessions: HashMap<u64, Running> = HashMap::new();
+    let mut slots = SessionSlots::default();
+    let mut sup = Supervisor::new(SupervisorConfig::default());
+    let mut failures = 0u32;
+    let mut status_cache: Option<(Status, Vec<u8>)> = None;
+    let mut last_shown: Option<Status> = Some(Status::Idle);
+    let mut last_status_write = Instant::now() - STATUS_INTERVAL;
+    let mut last_frame_at = Instant::now();
+    let frame_period = Duration::from_secs_f64(f64::from(fps.1) / f64::from(fps.0));
+    let (mut taken, mut written, mut write_errors) = (0u32, 0u32, 0u32);
+    let mut stats_at = Instant::now();
+
+    while !quit.load(Ordering::Relaxed) {
+        let mut events = Vec::new();
+        // Wake for each frame while live; otherwise often enough to keep status screens flowing.
+        let wait = if sup.showing_status().is_some() {
+            STATUS_INTERVAL / 2
+        } else {
+            frame_period * 2
+        };
+        let frame = frame_rx.recv_timeout(wait).ok();
+        let now = Instant::now();
+        match camera.poll_usage(Duration::ZERO) {
+            Ok(Some(u)) => {
+                log::info!("camera {}", if u { "opened by an app" } else { "released" });
+                camera_in_use = u;
+            }
+            Ok(None) => {}
+            Err(e) => log::warn!("usage poll: {e}"),
+        }
+        let audio_in_use = audio_source.as_ref().is_some_and(PipeWireSource::in_use);
+        if (camera_in_use || audio_in_use) != in_use {
+            in_use = camera_in_use || audio_in_use;
+            let who = if camera_in_use && audio_in_use {
+                "camera and audio"
+            } else if camera_in_use {
+                "camera"
+            } else {
+                "audio"
+            };
+            log::info!(
+                "{}",
+                if in_use {
+                    format!("card needed by {who}")
+                } else {
+                    "card no longer needed".into()
+                }
+            );
+            events.push(Event::Usage(in_use));
+        }
+        while let Ok((id, result)) = ended_rx.try_recv() {
+            if let Some(r) = sessions.remove(&id) {
+                let _ = r.thread.join();
+            }
+            if let Some(next) = slots.ended(id) {
+                last_frame_at = now;
+                sessions.insert(
+                    next,
+                    spawn_session(next, &cfg, &frames, &audio_ring, &ended_tx),
+                );
+            }
+            let result = result.map_err(|e| {
+                failures = hd60::recovery::next_attempt(failures, &e, false);
+                log::warn!("session {id}: {e}");
+                error_message(&e, failures.max(1))
+            });
+            events.push(Event::SessionEnded(id, result));
+        }
+        if now.duration_since(stats_at) >= Duration::from_secs(5) {
+            log::info!(
+                "last 5 s: {taken} frames from the card, {written} written to the camera, {write_errors} write errors"
+            );
+            (taken, written, write_errors, stats_at) = (0, 0, 0, now);
+        }
+        if let Some((signal, _)) = &frame {
+            taken += 1;
+            last_frame_at = now;
+            if *signal == Signal::Live {
+                failures = 0;
+            }
+            events.push(Event::Frame(*signal));
+        } else if !sessions.is_empty() && now.duration_since(last_frame_at) > FRAME_WATCHDOG {
+            events.push(Event::Frame(Signal::NoSignal));
+        }
+        events.push(Event::Tick);
+
+        for ev in events {
+            for cmd in sup.handle(ev, now) {
+                match cmd {
+                    Command::StartSession(id) => {
+                        if slots.request_start(id) {
+                            last_frame_at = now;
+                            sessions.insert(
+                                id,
+                                spawn_session(id, &cfg, &frames, &audio_ring, &ended_tx),
+                            );
+                        } else {
+                            log::info!(
+                                "session {id} waits for the previous one to release the card"
+                            );
+                        }
+                    }
+                    Command::StopSession(id) => {
+                        if let Some(ring) = &audio_ring {
+                            ring.clear();
+                        }
+                        if slots.request_stop(id) {
+                            log::info!("stopping card session {id}");
+                            if let Some(r) = sessions.get(&id) {
+                                r.stop.store(true, Ordering::Relaxed);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let shown = sup.showing_status().cloned();
+        if shown != last_shown {
+            log::info!(
+                "camera now shows: {}",
+                shown
+                    .as_ref()
+                    .map_or("live picture".to_string(), |s| format!("{s:?}"))
+            );
+            last_shown = shown;
+        }
+        let result = match (sup.showing_status(), &frame) {
+            (None, Some((_, buf))) => {
+                written += 1;
+                camera.write_frame(buf)
+            }
+            (None, None) => Ok(()),
+            (Some(status), _) => {
+                if now.duration_since(last_status_write) >= STATUS_INTERVAL
+                    || status_cache.as_ref().is_none_or(|(s, _)| s != status)
+                {
+                    if status_cache.as_ref().is_none_or(|(s, _)| s != status) {
+                        let lines = status_lines(status);
+                        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+                        status_cache =
+                            Some((status.clone(), render_status(w as usize, h as usize, &refs)));
+                    }
+                    last_status_write = now;
+                    camera.write_frame(&status_cache.as_ref().expect("rendered").1)
+                } else {
+                    Ok(())
+                }
+            }
+        };
+        if let Err(e) = result {
+            write_errors += 1;
+            log::warn!("camera write: {e}");
+        }
+        if let Some((_, buf)) = frame {
+            frames.pool.lock().expect("pool").push(buf);
+        }
+    }
+
+    log::info!("shutting down");
+    for r in sessions.values() {
+        r.stop.store(true, Ordering::Relaxed);
+    }
+    for (_, r) in sessions.drain() {
+        let _ = r.thread.join();
+    }
+    ExitCode::SUCCESS
+}
