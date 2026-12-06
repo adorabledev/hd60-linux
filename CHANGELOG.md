@@ -4,7 +4,7 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
-## [0.1.0] - Unreleased
+## [0.1.0] - 2026-12-06
 
 First release.
 
@@ -24,5 +24,7 @@ First release.
 - Automatic recovery from unplugging, USB errors and sources switching on and off.
 - `install.sh`, a Debian package, a systemd user unit with a configuration file
   (`~/.config/hd60/hd60d.env`), and `scripts/fetch-firmware.sh` to install Elgato's firmware.
+- Uses Ubuntu's precompiled, signed v4l2loopback modules where available (works with Secure Boot
+  without signing anything); `v4l2loopback-dkms` elsewhere.
 
 [0.1.0]: https://github.com/adorabledev/hd60-linux/releases/tag/v0.1.0
