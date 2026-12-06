@@ -188,3 +188,50 @@ impl Supervisor {
         out.push(Command::StartSession(id));
     }
 }
+
+/// Which capture sessions hold the card. Only one may: a session the supervisor starts while an
+/// older one is still shutting down waits until the old one has released the USB interface.
+#[derive(Debug, Default)]
+pub struct SessionSlots {
+    active: Vec<u64>,
+    pending: Option<u64>,
+}
+
+impl SessionSlots {
+    /// Returns true if `id` may launch now; otherwise it is queued behind the active session.
+    pub fn request_start(&mut self, id: u64) -> bool {
+        if self.active.is_empty() {
+            self.active.push(id);
+            true
+        } else {
+            self.pending = Some(id);
+            false
+        }
+    }
+
+    /// Returns true if `id` is running and must be told to stop; a queued `id` is just dropped.
+    pub fn request_stop(&mut self, id: u64) -> bool {
+        if self.pending == Some(id) {
+            self.pending = None;
+            false
+        } else {
+            self.active.contains(&id)
+        }
+    }
+
+    /// Records that `id` finished; returns the queued session to launch now, if any.
+    pub fn ended(&mut self, id: u64) -> Option<u64> {
+        self.active.retain(|&a| a != id);
+        if self.active.is_empty() {
+            let next = self.pending.take()?;
+            self.active.push(next);
+            Some(next)
+        } else {
+            None
+        }
+    }
+
+    pub fn is_active(&self, id: u64) -> bool {
+        self.active.contains(&id)
+    }
+}

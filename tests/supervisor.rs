@@ -156,3 +156,39 @@ fn session_end_when_nobody_watches_does_nothing() {
     assert!(starts(&s.handle(Event::Tick, t + secs(10.0))).is_empty());
     assert_eq!(s.showing_status(), Some(&Status::Idle));
 }
+
+mod slots {
+    use hd60::supervisor::SessionSlots;
+
+    #[test]
+    fn starts_immediately_when_the_card_is_free() {
+        let mut s = SessionSlots::default();
+        assert!(s.request_start(1));
+        assert!(s.is_active(1));
+    }
+
+    #[test]
+    fn restart_waits_for_the_old_session_to_release_the_card() {
+        let mut s = SessionSlots::default();
+        assert!(s.request_start(1));
+        assert!(!s.request_start(2), "card still held by session 1");
+        assert_eq!(s.ended(1), Some(2), "session 2 launches once 1 has ended");
+        assert!(s.is_active(2));
+    }
+
+    #[test]
+    fn stopping_a_pending_session_cancels_it() {
+        let mut s = SessionSlots::default();
+        s.request_start(1);
+        s.request_start(2);
+        assert!(!s.request_stop(2), "nothing to signal: it never ran");
+        assert_eq!(s.ended(1), None);
+    }
+
+    #[test]
+    fn stopping_an_active_session_signals_it() {
+        let mut s = SessionSlots::default();
+        s.request_start(1);
+        assert!(s.request_stop(1));
+    }
+}
