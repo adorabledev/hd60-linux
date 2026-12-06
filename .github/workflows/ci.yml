@@ -1,0 +1,101 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # Same system libraries as the release builds and the supported distribution.
+  DEPS: >-
+    ca-certificates curl git build-essential pkg-config clang libclang-dev
+    libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libswresample-dev
+    libavdevice-dev libavfilter-dev libpipewire-0.3-dev
+
+jobs:
+  check:
+    name: Lint and test
+    runs-on: ubuntu-24.04
+    container: ubuntu:26.04
+    steps:
+      - name: System packages
+        run: apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends $DEPS
+      - uses: actions/checkout@v7
+      - name: Rust (stable)
+        run: |
+          curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --component rustfmt,clippy
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: check-${{ hashFiles('Cargo.lock') }}
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+
+  msrv:
+    name: Minimum Rust version (1.88)
+    runs-on: ubuntu-24.04
+    container: ubuntu:26.04
+    steps:
+      - name: System packages
+        run: apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends $DEPS
+      - uses: actions/checkout@v7
+      - name: Rust 1.88
+        run: |
+          curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.88
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: msrv-${{ hashFiles('Cargo.lock') }}
+      - run: cargo check --locked --all-targets
+
+  package:
+    name: Debian package
+    needs: check
+    runs-on: ubuntu-24.04
+    container: ubuntu:26.04
+    steps:
+      - name: System packages
+        run: apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends $DEPS dpkg-dev
+      - uses: actions/checkout@v7
+      - name: Rust (stable) and cargo-deb
+        run: |
+          curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          "$HOME/.cargo/bin/cargo" install --locked cargo-deb
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: package-${{ hashFiles('Cargo.lock') }}
+      - run: cargo deb --locked
+      - name: Install the package on this clean system
+        run: |
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ./target/debian/*.deb
+          hd60 --version && hd60d --version
+          test -f /usr/lib/systemd/user/hd60d.service
+          test -x /usr/share/hd60/fetch-firmware.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: hd60-linux-deb
+          path: target/debian/*.deb
+          retention-days: 14

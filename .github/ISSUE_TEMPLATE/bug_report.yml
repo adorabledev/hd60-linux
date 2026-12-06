@@ -1,0 +1,47 @@
+name: Bug report
+description: Something doesn't work with the HD60
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! Please check [troubleshooting](../blob/main/docs/troubleshooting.md) first.
+        This project is for the **original** Elgato Game Capture HD60 (USB `0fd9:005c`) only.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, what you saw instead.
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Output of `hd60 doctor`
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: probe
+    attributes:
+      label: Output of `hd60 probe` (with the source connected; stop the service first)
+      description: "`systemctl --user stop hd60d && hd60 probe; systemctl --user start hd60d`"
+      render: text
+  - type: textarea
+    id: log
+    attributes:
+      label: Service log
+      description: "`journalctl --user -u hd60d -b --no-pager | tail -50` (add `-v` to HD60D_ARGS for more detail)"
+      render: text
+  - type: input
+    id: source
+    attributes:
+      label: HDMI source and its output setting
+      placeholder: e.g. game console at 1080p 59.94 Hz, HDCP off
+  - type: input
+    id: system
+    attributes:
+      label: Distribution, kernel and hd60-linux version
+      placeholder: "e.g. Ubuntu 26.04, 7.0.0, hd60 0.1.0"
+    validations:
+      required: true

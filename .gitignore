@@ -1,5 +1,23 @@
-/target
-firmware/
+# Build output
+/target/
+*.deb
+
+# Elgato's firmware is never committed (fetched per user, see scripts/fetch-firmware.sh)
+/firmware/
+*.bin
+*.dylib
+*.zip
+
+# Recordings (test fixtures are tracked explicitly)
 *.ts
-/.superpowers/
+*.mp4
+*.mkv
 !tests/fixtures/*.ts
+
+# Local tooling and editors
+/.superpowers/
+/.vscode/
+/.idea/
+*.swp
+*~
+.DS_Store

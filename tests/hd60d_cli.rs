@@ -91,3 +91,46 @@ fn daemon_accepts_auto_and_named_inputs() {
         );
     }
 }
+
+#[test]
+fn daemon_reports_its_own_name() {
+    let out = Command::new(env!("CARGO_BIN_EXE_hd60d"))
+        .arg("--version")
+        .output()
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&out.stdout).starts_with("hd60d "),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+}
+
+#[test]
+fn unit_reads_options_from_a_config_file() {
+    let unit = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/packaging/hd60d.service.in"
+    ))
+    .unwrap();
+    assert!(unit.contains("EnvironmentFile=-%h/.config/hd60/hd60d.env"));
+    assert!(unit.contains("ExecStart=@BINDIR@/hd60d $HD60D_ARGS"));
+}
+
+#[test]
+fn doctor_reports_missing_firmware_and_fails() {
+    let home = std::env::temp_dir().join("hd60-doctor-test-home");
+    std::fs::create_dir_all(&home).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_hd60"))
+        .arg("doctor")
+        .env("HOME", &home)
+        .env_remove("XDG_DATA_HOME")
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(1), "{text}");
+    assert!(text.contains("✗ firmware"), "{text}");
+    assert!(
+        text.contains("fetch-firmware"),
+        "doctor should say how to fix it: {text}"
+    );
+}

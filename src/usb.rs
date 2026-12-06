@@ -184,3 +184,31 @@ pub fn address() -> Option<(u8, u8)> {
         .find(|d| d.vendor_id() == VID && d.product_id() == PID)
         .map(|d| (d.busnum(), d.device_address()))
 }
+
+/// What the system knows about the plugged-in HD60, without opening it.
+#[derive(Debug, Clone)]
+pub struct CardInfo {
+    pub bus: u8,
+    pub address: u8,
+    pub high_speed: bool,
+}
+
+impl CardInfo {
+    /// The usbfs node apps open (`/dev/bus/usb/BBB/DDD`).
+    pub fn device_node(&self) -> std::path::PathBuf {
+        format!("/dev/bus/usb/{:03}/{:03}", self.bus, self.address).into()
+    }
+}
+
+/// The plugged-in HD60, if any.
+pub fn info() -> Option<CardInfo> {
+    let d = nusb::list_devices()
+        .wait()
+        .ok()?
+        .find(|d| d.vendor_id() == VID && d.product_id() == PID)?;
+    Some(CardInfo {
+        bus: d.busnum(),
+        address: d.device_address(),
+        high_speed: d.speed() == Some(Speed::High),
+    })
+}

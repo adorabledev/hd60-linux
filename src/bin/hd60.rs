@@ -45,6 +45,8 @@ enum FirmwareCmd {
 
 #[derive(Subcommand)]
 enum Cmd {
+    /// Check the setup: firmware, card, permissions, virtual camera and service.
+    Doctor,
     /// Developer: set the card up and print the HDMI receiver's input measurement.
     Probe {
         /// Input format to set up for (the measurement itself is independent of it).
@@ -219,9 +221,151 @@ fn probe(input_arg: &str) -> ExitCode {
     }
 }
 
+/// Whether the current user may read and write `path`.
+fn accessible(path: &std::path::Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(c) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: a valid NUL-terminated path.
+    unsafe { libc::access(c.as_ptr(), libc::R_OK | libc::W_OK) == 0 }
+}
+
+fn doctor() -> ExitCode {
+    let mut failed = false;
+    let mut report = |ok: Option<bool>, what: &str, detail: String| {
+        let mark = match ok {
+            Some(true) => "✓",
+            Some(false) => {
+                failed = true;
+                "✗"
+            }
+            None => "!",
+        };
+        println!("{mark} {what}: {detail}");
+    };
+
+    let fw = firmware::default_path();
+    match Firmware::load(&fw) {
+        Ok(f) if f.is_tested() => report(
+            Some(true),
+            "firmware",
+            format!("{} (tested image)", fw.display()),
+        ),
+        Ok(f) => report(
+            None,
+            "firmware",
+            format!(
+                "{} is valid but not the tested image ({})",
+                fw.display(),
+                f.sha256
+            ),
+        ),
+        Err(e) => report(
+            Some(false),
+            "firmware",
+            format!(
+                "{e}\n    fix: scripts/fetch-firmware.sh (or /usr/share/hd60/fetch-firmware.sh)"
+            ),
+        ),
+    }
+
+    match usb::info() {
+        None => report(
+            Some(false),
+            "card",
+            "no HD60 (0fd9:005c) plugged in; use a rear USB port".into(),
+        ),
+        Some(c) => {
+            if c.high_speed {
+                report(
+                    Some(true),
+                    "card",
+                    format!(
+                        "connected at high speed (bus {} device {})",
+                        c.bus, c.address
+                    ),
+                );
+            } else {
+                report(
+                    Some(false),
+                    "card",
+                    "connected at full speed only: unplug it and plug it back in".into(),
+                );
+            }
+            let node = c.device_node();
+            if accessible(&node) {
+                report(
+                    Some(true),
+                    "USB permissions",
+                    format!("{} is accessible", node.display()),
+                );
+            } else {
+                report(
+                    Some(false),
+                    "USB permissions",
+                    format!(
+                        "no access to {}\n    fix: install udev/70-elgato-hd60.rules and replug the card",
+                        node.display()
+                    ),
+                );
+            }
+        }
+    }
+
+    let cam = std::path::Path::new("/dev/video60");
+    let label = std::fs::read_to_string("/sys/class/video4linux/video60/name").unwrap_or_default();
+    if !cam.exists() {
+        report(
+            Some(false),
+            "virtual camera",
+            "/dev/video60 missing\n    fix: install packaging/hd60-v4l2loopback.conf and load v4l2loopback (or reboot)".into(),
+        );
+    } else if label.trim() != "Elgato HD60" {
+        report(
+            None,
+            "virtual camera",
+            format!("/dev/video60 is \"{}\", not \"Elgato HD60\"", label.trim()),
+        );
+    } else if !accessible(cam) {
+        report(
+            Some(false),
+            "virtual camera",
+            "/dev/video60 exists but is not accessible (log out and in, or reboot)".into(),
+        );
+    } else {
+        report(
+            Some(true),
+            "virtual camera",
+            "/dev/video60 \"Elgato HD60\"".into(),
+        );
+    }
+
+    let service = std::process::Command::new("systemctl")
+        .args(["--user", "is-active", "hd60d.service"])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_else(|_| "unknown".into());
+    if service == "active" {
+        report(Some(true), "service", "hd60d is running".into());
+    } else {
+        report(
+            None,
+            "service",
+            format!("hd60d is {service} (start it: systemctl --user start hd60d)"),
+        );
+    }
+    if failed {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
 fn main() -> ExitCode {
     let (mode_arg, bitrate, fw_path, output, verbose, params, input_arg) = match Cli::parse().cmd {
         Cmd::Firmware(f) => return firmware_cmd(f),
+        Cmd::Doctor => return doctor(),
         Cmd::Probe { input } => return probe(&input),
         Cmd::Record {
             mode,

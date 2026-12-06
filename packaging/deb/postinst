@@ -5,7 +5,11 @@ if [ "$1" = configure ]; then
     modprobe v4l2loopback 2>/dev/null || true
     udevadm trigger --action=add --sysname-match=video60 || true
     udevadm trigger --action=change --subsystem-match=usb --attr-match=idVendor=0fd9 || true
-    systemctl --global enable hd60d.service || true
+    if command -v systemctl >/dev/null 2>&1; then
+        systemctl --global enable hd60d.service || true
+    else
+        echo "hd60-linux: systemd not found; start hd60d by other means" >&2
+    fi
     cat <<'MSG'
 
 hd60-linux installed. Two steps per user:
