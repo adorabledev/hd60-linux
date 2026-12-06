@@ -81,3 +81,40 @@ source with the HD60 as an extended screen, so compositor and scanout are includ
   not attempted unattended.
 - For playing *through* the capture, use the card's HDMI OUT (zero latency); the camera is for
   streaming, recording and calls.
+
+## Frame rate: why 59.94, not 60
+
+The card encodes at **59.94 fps** (60000/1001), the broadcast "60 Hz" that consoles and TVs
+actually use. It is fixed in the card: the encoder's timing registers (`5d7b` = 1001 =
+num_units_in_tick, `517b`+`537b` = 120000 = time_scale) only change what the stream *claims*;
+with `--param 5d7b=1000` the timestamps still step at 59.94. Consequences:
+
+- A console source (59.94 Hz) maps 1:1: no dropped or repeated frames.
+- A PC source at exactly 60.000 Hz loses one frame about every 17 s. Pick 59.94 Hz on the PC
+  (`scripts/gpu-hdmi-mode.py 1920x1080@59.939`) for a perfect cadence.
+- `scripts/frame-cadence.py` measures this: it draws a frame counter on the source screen and
+  checks every captured frame (60.000 Hz source: 98.8 % perfect steps, the rest drops/repeats).
+
+## Encoder parameters
+
+`hd60 record --param REG=VALUE` / `hd60d --param` override the `a9 83` encoder writes (register as
+written, value descrambled). Decoded so far (1080p60 values):
+
+| Register | Value | Meaning | Verified |
+|---|---|---|---|
+| `597b` / `5f7b` | 120 / 68 | width / height in macroblocks | mode tables |
+| `5d7b` | 1001 | num_units_in_tick | stream claims change, timing doesn't |
+| `517b` + `537b`<<16 | 120000 | time_scale | " |
+| `d77a` | 12 | GOP length (frames between I-frames) | `d77a=24` → I every 24 ✅ |
+| `f37a` / `fd7a` / `db7a` / `d97a` / `fd7e` | ≈40000… | average / max / min / mid / peak bitrate | hd60-macos |
+
+Many other values only make sense in their low 16 bits (e.g. `ab7b`, `d57b` = 1920; `a97b`,
+`cb7b`, `d37b` = 1080): their high half is scrambled differently.
+
+**B-frames (latency research, open):** the stream is IBBP (2 B-frames), which costs reorder delay
+in the encoder and decoder. elgato-gchd names the same encoder's setting (`v_gop_struct`,
+"distance between anchor frames", sharing register 0x1518 with `v_gop_size`), but the HD60's
+register addresses are scrambled differently and the mapping isn't a plain XOR (known pairs:
+gchd 0x1584/0x1586/0x1588/0x1532/0x1534/0x1538 ↔ HD60 537b/517b/5d7b/f37a/fd7a/db7a). Setting
+`cb7a`, `4b7b`, `557b`, `4d7b`, `b97b`, `bd7f`, `ff7a` to 0 left the GOP unchanged and harmless;
+putting a structure byte into `d77a` (0x0118) **froze the encoder until a USB replug**.
