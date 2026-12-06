@@ -30,7 +30,10 @@ const PROCESSOR_OFF: (u8, [u8; 3]) = (0x0c, [0x0c, 0x0b, 0x80]);
 pub enum DeviceError {
     /// `step` is the init-op index when the failure happened inside [`Card::run`].
     #[error("USB error{}: {source}", step.map(|s| format!(" at init step {s}")).unwrap_or_default())]
-    Usb { step: Option<usize>, source: UsbError },
+    Usb {
+        step: Option<usize>,
+        source: UsbError,
+    },
     #[error(transparent)]
     Firmware(#[from] FirmwareError),
     #[error("the card did not start after the firmware upload")]
@@ -55,7 +58,11 @@ pub struct Card<T: Transport> {
 
 impl<T: Transport> Card<T> {
     pub fn new(t: T) -> Self {
-        Card { t, ready_timeouts: 0, step: None }
+        Card {
+            t,
+            ready_timeouts: 0,
+            step: None,
+        }
     }
 
     pub fn into_inner(self) -> T {
@@ -67,7 +74,10 @@ impl<T: Transport> Card<T> {
     }
 
     fn usb(&self, source: UsbError) -> DeviceError {
-        DeviceError::Usb { step: self.step, source }
+        DeviceError::Usb {
+            step: self.step,
+            source,
+        }
     }
 
     /// True once the bridge firmware runs: `REQ_ID` answers instead of stalling.
@@ -83,9 +93,13 @@ impl<T: Transport> Card<T> {
     pub fn boot(&mut self, fw: &Firmware) -> Result<(), DeviceError> {
         self.step = None;
         for record in &fw.records {
-            self.t.bulk_out(EP_FW_OUT, record).map_err(|e| self.usb(e))?;
+            self.t
+                .bulk_out(EP_FW_OUT, record)
+                .map_err(|e| self.usb(e))?;
         }
-        self.t.bulk_out(EP_FW_OUT, &FW_GO).map_err(|e| self.usb(e))?;
+        self.t
+            .bulk_out(EP_FW_OUT, &FW_GO)
+            .map_err(|e| self.usb(e))?;
         for _ in 0..BOOT_CHECKS {
             if self.is_booted()? {
                 return Ok(());
@@ -96,7 +110,12 @@ impl<T: Transport> Card<T> {
     }
 
     /// Replays `seq`. Returns `Ok(false)` if `stop` was set before the sequence finished.
-    pub fn run(&mut self, seq: &[Op], bitrate_kbps: Option<u32>, stop: &AtomicBool) -> Result<bool, DeviceError> {
+    pub fn run(
+        &mut self,
+        seq: &[Op],
+        bitrate_kbps: Option<u32>,
+        stop: &AtomicBool,
+    ) -> Result<bool, DeviceError> {
         let finished = self.replay(seq, bitrate_kbps, Some(stop), true);
         self.step = None;
         finished
@@ -119,7 +138,13 @@ impl<T: Transport> Card<T> {
         Ok(false)
     }
 
-    fn replay(&mut self, seq: &[Op], bitrate_kbps: Option<u32>, stop: Option<&AtomicBool>, track: bool) -> Result<bool, DeviceError> {
+    fn replay(
+        &mut self,
+        seq: &[Op],
+        bitrate_kbps: Option<u32>,
+        stop: Option<&AtomicBool>,
+        track: bool,
+    ) -> Result<bool, DeviceError> {
         for (i, op) in seq.iter().enumerate() {
             if stop.is_some_and(|s| s.load(Ordering::Relaxed)) {
                 return Ok(false);
@@ -134,33 +159,62 @@ impl<T: Transport> Card<T> {
 
     fn exec(&mut self, op: &Op, bitrate_kbps: Option<u32>) -> Result<(), DeviceError> {
         match *op {
-            Op::I2cWrite { addr, data } => match bitrate_kbps.and_then(|k| bitrate_override(data, k)) {
-                Some(rewritten) if addr == I2C_ENCODER => self.i2c_write(addr, &rewritten),
-                _ => self.i2c_write(addr, data),
-            },
+            Op::I2cWrite { addr, data } => {
+                match bitrate_kbps.and_then(|k| bitrate_override(data, k)) {
+                    Some(rewritten) if addr == I2C_ENCODER => self.i2c_write(addr, &rewritten),
+                    _ => self.i2c_write(addr, data),
+                }
+            }
             Op::I2cRead { addr, len } => self.i2c_read(addr, len).map(drop),
-            Op::I2cPoll { addr, data, mask, expect } => {
+            Op::I2cPoll {
+                addr,
+                data,
+                mask,
+                expect,
+            } => {
                 for _ in 0..MAX_POLL_TRIES {
                     self.i2c_write(addr, data)?;
-                    if self.i2c_read(addr, 1)?.first().is_some_and(|b| b & mask == expect) {
+                    if self
+                        .i2c_read(addr, 1)?
+                        .first()
+                        .is_some_and(|b| b & mask == expect)
+                    {
                         return Ok(());
                     }
                 }
-                Err(DeviceError::PollTimeout { step: self.step.unwrap_or(0) })
+                Err(DeviceError::PollTimeout {
+                    step: self.step.unwrap_or(0),
+                })
             }
-            Op::CtrlOut { req, value, index, data } => {
-                self.t.control_out(req, value, index, data).map_err(|e| self.usb(e))
-            }
-            Op::CtrlIn { req, value, index, len } => {
-                self.t.control_in(req, value, index, len).map(drop).map_err(|e| self.usb(e))
-            }
+            Op::CtrlOut {
+                req,
+                value,
+                index,
+                data,
+            } => self
+                .t
+                .control_out(req, value, index, data)
+                .map_err(|e| self.usb(e)),
+            Op::CtrlIn {
+                req,
+                value,
+                index,
+                len,
+            } => self
+                .t
+                .control_in(req, value, index, len)
+                .map(drop)
+                .map_err(|e| self.usb(e)),
         }
     }
 
     /// Waits for the I²C engine like Elgato's app: bounded, then proceeds anyway.
     fn wait_ready(&mut self) -> Result<(), DeviceError> {
         for _ in 0..READY_POLLS {
-            let status = self.t.control_in(REQ_STATUS, 0, 0, 2).map_err(|e| self.usb(e))?;
+            let status = self
+                .t
+                .control_in(REQ_STATUS, 0, 0, 2)
+                .map_err(|e| self.usb(e))?;
             if status.get(1).is_some_and(|b| b & 1 == 1) {
                 self.ready_timeouts = 0;
                 return Ok(());
@@ -168,20 +222,29 @@ impl<T: Transport> Card<T> {
         }
         self.ready_timeouts += 1;
         if self.ready_timeouts > MAX_READY_TIMEOUTS {
-            return Err(DeviceError::I2cStuck { step: self.step.unwrap_or(0) });
+            return Err(DeviceError::I2cStuck {
+                step: self.step.unwrap_or(0),
+            });
         }
         Ok(())
     }
 
     fn i2c_write(&mut self, addr: u8, data: &[u8]) -> Result<(), DeviceError> {
         self.wait_ready()?;
-        self.t.control_out(REQ_I2C_W, 0, 0, &i2c_write_payload(addr, data)).map_err(|e| self.usb(e))
+        self.t
+            .control_out(REQ_I2C_W, 0, 0, &i2c_write_payload(addr, data))
+            .map_err(|e| self.usb(e))
     }
 
     fn i2c_read(&mut self, addr: u8, len: u8) -> Result<Vec<u8>, DeviceError> {
         self.wait_ready()?;
         self.t
-            .control_in(REQ_I2C_R, i2c_read_value(addr, len), I2C_READ_INDEX, u16::from(len))
+            .control_in(
+                REQ_I2C_R,
+                i2c_read_value(addr, len),
+                I2C_READ_INDEX,
+                u16::from(len),
+            )
             .map_err(|e| self.usb(e))
     }
 }

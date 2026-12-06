@@ -18,24 +18,36 @@ fn parses_minimal_image() {
 fn corrupt_checksum_rejected() {
     let mut bad = MINIMAL.to_vec();
     bad[6] ^= 0x01;
-    assert!(matches!(Firmware::parse(&bad), Err(FirmwareError::BadChecksum { offset: 0 })));
+    assert!(matches!(
+        Firmware::parse(&bad),
+        Err(FirmwareError::BadChecksum { offset: 0 })
+    ));
 }
 
 #[test]
 fn truncated_rejected() {
     let bad = &MINIMAL[..MINIMAL.len() - 1];
-    assert!(matches!(Firmware::parse(bad), Err(FirmwareError::Truncated { offset: 7 })));
+    assert!(matches!(
+        Firmware::parse(bad),
+        Err(FirmwareError::Truncated { offset: 7 })
+    ));
 }
 
 #[test]
 fn oversized_record_rejected() {
     let bad = [0x11u8, 0, 0, 0];
-    assert!(matches!(Firmware::parse(&bad), Err(FirmwareError::BadLength { offset: 0 })));
+    assert!(matches!(
+        Firmware::parse(&bad),
+        Err(FirmwareError::BadLength { offset: 0 })
+    ));
 }
 
 #[test]
 fn missing_eof_rejected() {
-    assert!(matches!(Firmware::parse(&MINIMAL[..7]), Err(FirmwareError::NoEofRecord)));
+    assert!(matches!(
+        Firmware::parse(&MINIMAL[..7]),
+        Err(FirmwareError::NoEofRecord)
+    ));
 }
 
 #[test]

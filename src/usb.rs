@@ -4,7 +4,9 @@ use crate::device::DeviceError;
 use crate::protocol::{EP_FW_OUT, EP_TS_IN, INTERFACE, PID, VID};
 use crate::session::TsSource;
 use crate::transport::{Transport, UsbError};
-use nusb::transfer::{Buffer, Bulk, ControlIn, ControlOut, ControlType, In, Out, Recipient, TransferError};
+use nusb::transfer::{
+    Buffer, Bulk, ControlIn, ControlOut, ControlType, In, Out, Recipient, TransferError,
+};
 use nusb::{Device, Endpoint, Interface, MaybeFuture, Speed};
 use std::time::Duration;
 
@@ -24,7 +26,10 @@ fn map_err(e: TransferError) -> UsbError {
 }
 
 fn io_err(e: impl std::fmt::Display) -> DeviceError {
-    DeviceError::Usb { step: None, source: UsbError::Io(e.to_string()) }
+    DeviceError::Usb {
+        step: None,
+        source: UsbError::Io(e.to_string()),
+    }
 }
 
 /// An opened, claimed HD60.
@@ -46,24 +51,40 @@ pub fn open() -> Result<NusbCard, DeviceError> {
     }
     let device = info.open().wait().map_err(io_err)?;
     let interface = device.claim_interface(INTERFACE).wait().map_err(io_err)?;
-    Ok(NusbCard { device, interface, fw_out: None })
+    Ok(NusbCard {
+        device,
+        interface,
+        fw_out: None,
+    })
 }
 
 impl NusbCard {
     /// USB port reset; the card re-enumerates and must be opened again.
     pub fn reset(&self) -> Result<(), UsbError> {
-        self.device.reset().wait().map_err(|e| UsbError::Io(e.to_string()))
+        self.device
+            .reset()
+            .wait()
+            .map_err(|e| UsbError::Io(e.to_string()))
     }
 
     /// Starts streaming from the TS endpoint.
     pub fn ts_stream(&self) -> Result<TsStream, UsbError> {
-        let ep = self.interface.endpoint::<Bulk, In>(EP_TS_IN).map_err(|e| UsbError::Io(e.to_string()))?;
+        let ep = self
+            .interface
+            .endpoint::<Bulk, In>(EP_TS_IN)
+            .map_err(|e| UsbError::Io(e.to_string()))?;
         Ok(TsStream { ep })
     }
 }
 
 impl Transport for NusbCard {
-    fn control_in(&mut self, req: u8, value: u16, index: u16, len: u16) -> Result<Vec<u8>, UsbError> {
+    fn control_in(
+        &mut self,
+        req: u8,
+        value: u16,
+        index: u16,
+        len: u16,
+    ) -> Result<Vec<u8>, UsbError> {
         let data = ControlIn {
             control_type: ControlType::Vendor,
             recipient: Recipient::Device,
@@ -72,10 +93,19 @@ impl Transport for NusbCard {
             index,
             length: len,
         };
-        self.device.control_in(data, TIMEOUT).wait().map_err(map_err)
+        self.device
+            .control_in(data, TIMEOUT)
+            .wait()
+            .map_err(map_err)
     }
 
-    fn control_out(&mut self, req: u8, value: u16, index: u16, data: &[u8]) -> Result<(), UsbError> {
+    fn control_out(
+        &mut self,
+        req: u8,
+        value: u16,
+        index: u16,
+        data: &[u8],
+    ) -> Result<(), UsbError> {
         let data = ControlOut {
             control_type: ControlType::Vendor,
             recipient: Recipient::Device,
@@ -84,13 +114,19 @@ impl Transport for NusbCard {
             index,
             data,
         };
-        self.device.control_out(data, TIMEOUT).wait().map_err(map_err)
+        self.device
+            .control_out(data, TIMEOUT)
+            .wait()
+            .map_err(map_err)
     }
 
     fn bulk_out(&mut self, ep: u8, data: &[u8]) -> Result<(), UsbError> {
         debug_assert_eq!(ep, EP_FW_OUT, "the HD60 has one bulk OUT endpoint");
         if self.fw_out.is_none() {
-            let e = self.interface.endpoint::<Bulk, Out>(ep).map_err(|e| UsbError::Io(e.to_string()))?;
+            let e = self
+                .interface
+                .endpoint::<Bulk, Out>(ep)
+                .map_err(|e| UsbError::Io(e.to_string()))?;
             self.fw_out = Some(e);
         }
         let out = self.fw_out.as_mut().expect("just set");
@@ -126,4 +162,14 @@ impl TsSource for TsStream {
         self.ep.submit(buf);
         Ok(Some(chunk))
     }
+}
+
+/// `(bus, address)` of the plugged-in HD60, if any. The address changes on every
+/// re-enumeration, so a changed value proves the card was replugged or reset.
+pub fn address() -> Option<(u8, u8)> {
+    nusb::list_devices()
+        .wait()
+        .ok()?
+        .find(|d| d.vendor_id() == VID && d.product_id() == PID)
+        .map(|d| (d.busnum(), d.device_address()))
 }

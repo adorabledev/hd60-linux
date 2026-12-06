@@ -5,11 +5,21 @@ use hd60::transport::{Transport, UsbError};
 #[test]
 fn id_stalls_until_go() {
     let mut c = FakeCard::new();
-    assert!(matches!(c.control_in(REQ_ID, REQ_ID_VALUE, 0, 4), Err(UsbError::Stall)));
-    c.bulk_out(EP_FW_OUT, &[0x00, 0x00, 0x00, 0x01, 0xff]).unwrap();
-    assert!(matches!(c.control_in(REQ_ID, REQ_ID_VALUE, 0, 4), Err(UsbError::Stall)));
+    assert!(matches!(
+        c.control_in(REQ_ID, REQ_ID_VALUE, 0, 4),
+        Err(UsbError::Stall)
+    ));
+    c.bulk_out(EP_FW_OUT, &[0x00, 0x00, 0x00, 0x01, 0xff])
+        .unwrap();
+    assert!(matches!(
+        c.control_in(REQ_ID, REQ_ID_VALUE, 0, 4),
+        Err(UsbError::Stall)
+    ));
     c.bulk_out(EP_FW_OUT, &FW_GO).unwrap();
-    assert_eq!(c.control_in(REQ_ID, REQ_ID_VALUE, 0, 4).unwrap(), [0xd9, 0x0f, 0x5c, 0x00]);
+    assert_eq!(
+        c.control_in(REQ_ID, REQ_ID_VALUE, 0, 4).unwrap(),
+        [0xd9, 0x0f, 0x5c, 0x00]
+    );
     assert!(c.booted);
 }
 
@@ -24,10 +34,19 @@ fn injected_failure_at_call() {
     let mut c = FakeCard::new();
     c.fail_at_call = Some(1);
     assert!(c.control_in(REQ_STATUS, 0, 0, 2).is_ok());
-    assert!(matches!(c.control_in(REQ_STATUS, 0, 0, 2), Err(UsbError::Io(_))));
+    assert!(matches!(
+        c.control_in(REQ_STATUS, 0, 0, 2),
+        Err(UsbError::Io(_))
+    ));
     assert!(c.control_in(REQ_STATUS, 0, 0, 2).is_ok());
     assert_eq!(c.calls.len(), 3);
-    assert!(matches!(c.calls[1], Call::CtrlIn { req: REQ_STATUS, .. }));
+    assert!(matches!(
+        c.calls[1],
+        Call::CtrlIn {
+            req: REQ_STATUS,
+            ..
+        }
+    ));
 }
 
 #[test]
@@ -47,5 +66,8 @@ fn shutdown_probe_answers_after_n_probes() {
     c.control_out(REQ_I2C_W, 0, 0, &probe).unwrap();
     assert_eq!(c.control_in(REQ_I2C_R, 0xc366, 0x10, 3).unwrap(), [0, 0, 0]);
     c.control_out(REQ_I2C_W, 0, 0, &probe).unwrap();
-    assert_eq!(c.control_in(REQ_I2C_R, 0xc366, 0x10, 3).unwrap(), [0x33, 0x44, 0x55]);
+    assert_eq!(
+        c.control_in(REQ_I2C_R, 0xc366, 0x10, 3).unwrap(),
+        [0x33, 0x44, 0x55]
+    );
 }

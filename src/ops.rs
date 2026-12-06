@@ -8,11 +8,26 @@ pub enum Op {
     /// I²C read of `len` bytes from `addr`; the value is not checked.
     I2cRead { addr: u8, len: u8 },
     /// Write `data`, read one byte, repeat until `byte & mask == expect`.
-    I2cPoll { addr: u8, data: &'static [u8], mask: u8, expect: u8 },
+    I2cPoll {
+        addr: u8,
+        data: &'static [u8],
+        mask: u8,
+        expect: u8,
+    },
     /// Vendor control OUT request.
-    CtrlOut { req: u8, value: u16, index: u16, data: &'static [u8] },
+    CtrlOut {
+        req: u8,
+        value: u16,
+        index: u16,
+        data: &'static [u8],
+    },
     /// Vendor control IN request; the reply is not checked.
-    CtrlIn { req: u8, value: u16, index: u16, len: u16 },
+    CtrlIn {
+        req: u8,
+        value: u16,
+        index: u16,
+        len: u16,
+    },
 }
 
 /// A named output mode and the init sequence that configures it.

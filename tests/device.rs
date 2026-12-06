@@ -6,7 +6,9 @@ use hd60::ops::Op;
 use hd60::protocol::{EP_FW_OUT, FW_GO, REQ_I2C_W, encode_param};
 use std::sync::atomic::AtomicBool;
 
-const MINIMAL_FW: &[u8] = &[0x02, 0x00, 0x00, 0x04, 0x70, 0x00, 0x8a, 0x00, 0x00, 0x00, 0x01, 0xff];
+const MINIMAL_FW: &[u8] = &[
+    0x02, 0x00, 0x00, 0x04, 0x70, 0x00, 0x8a, 0x00, 0x00, 0x00, 0x01, 0xff,
+];
 
 /// A booted fake whose I²C reads satisfy every poll in the tables (all expect == mask).
 fn booted_card() -> Card<FakeCard> {
@@ -18,7 +20,11 @@ fn booted_card() -> Card<FakeCard> {
 
 fn i2c_writes(fake: &FakeCard) -> impl Iterator<Item = &Vec<u8>> {
     fake.calls.iter().filter_map(|c| match c {
-        Call::CtrlOut { req: REQ_I2C_W, data, .. } => Some(data),
+        Call::CtrlOut {
+            req: REQ_I2C_W,
+            data,
+            ..
+        } => Some(data),
         _ => None,
     })
 }
@@ -60,10 +66,13 @@ fn run_1080p60_completes() {
 fn bitrate_applied() {
     let mut card = booted_card();
     let stop = AtomicBool::new(false);
-    card.run(mode("1080p60").unwrap().seq, Some(10666), &stop).unwrap();
+    card.run(mode("1080p60").unwrap().seq, Some(10666), &stop)
+        .unwrap();
     let fake = card.into_inner();
-    let hit = i2c_writes(&fake)
-        .any(|d| d.get(4..8) == Some(&[0xa9, 0x83, 0xf3, 0x7a][..]) && d.get(8..12) == Some(&encode_param(10666)[..]));
+    let hit = i2c_writes(&fake).any(|d| {
+        d.get(4..8) == Some(&[0xa9, 0x83, 0xf3, 0x7a][..])
+            && d.get(8..12) == Some(&encode_param(10666)[..])
+    });
     assert!(hit, "average-bitrate register f37a was not rewritten");
 }
 
@@ -90,10 +99,18 @@ fn stop_during_init_still_shuts_down() {
 
 #[test]
 fn poll_timeout() {
-    static SEQ: &[Op] = &[Op::I2cPoll { addr: 0x66, data: &[0x99, 0x89, 0xed], mask: 0x40, expect: 0x40 }];
+    static SEQ: &[Op] = &[Op::I2cPoll {
+        addr: 0x66,
+        data: &[0x99, 0x89, 0xed],
+        mask: 0x40,
+        expect: 0x40,
+    }];
     let mut fake = FakeCard::new();
     fake.booted = true;
     let mut card = Card::new(fake);
     let stop = AtomicBool::new(false);
-    assert!(matches!(card.run(SEQ, None, &stop), Err(DeviceError::PollTimeout { step: 0 })));
+    assert!(matches!(
+        card.run(SEQ, None, &stop),
+        Err(DeviceError::PollTimeout { step: 0 })
+    ));
 }

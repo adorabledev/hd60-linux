@@ -46,7 +46,9 @@ impl Firmware {
                 return Err(FirmwareError::BadLength { offset });
             }
             let end = offset + len + RECORD_OVERHEAD;
-            let record = bytes.get(offset..end).ok_or(FirmwareError::Truncated { offset })?;
+            let record = bytes
+                .get(offset..end)
+                .ok_or(FirmwareError::Truncated { offset })?;
             if record.iter().fold(0u8, |a, b| a.wrapping_add(*b)) != 0 {
                 return Err(FirmwareError::BadChecksum { offset });
             }
@@ -56,7 +58,10 @@ impl Firmware {
         if records.last().map(|r| r[3]) != Some(TYPE_EOF) {
             return Err(FirmwareError::NoEofRecord);
         }
-        let sha256 = Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect();
+        let sha256 = Sha256::digest(bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
         Ok(Firmware { records, sha256 })
     }
 

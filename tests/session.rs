@@ -9,7 +9,9 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-const MINIMAL_FW: &[u8] = &[0x02, 0x00, 0x00, 0x04, 0x70, 0x00, 0x8a, 0x00, 0x00, 0x00, 0x01, 0xff];
+const MINIMAL_FW: &[u8] = &[
+    0x02, 0x00, 0x00, 0x04, 0x70, 0x00, 0x8a, 0x00, 0x00, 0x00, 0x01, 0xff,
+];
 const PROBE: [u8; 5] = [0xab, 0xa9, 0x0f, 0xa4, 0x55];
 
 struct FakeSource(VecDeque<Result<Option<Vec<u8>>, UsbError>>);
@@ -80,8 +82,17 @@ fn sink_refusal_is_clean_stop() {
 fn source_error_skips_shutdown() {
     let mut card = unbooted_card();
     let stop = AtomicBool::new(false);
-    let mut src = FakeSource(VecDeque::from([Ok(Some(vec![0x47])), Err(UsbError::Disconnected)]));
+    let mut src = FakeSource(VecDeque::from([
+        Ok(Some(vec![0x47])),
+        Err(UsbError::Disconnected),
+    ]));
     let err = run_session(&mut card, &mut src, &cfg(), &mut |_| true, &stop).unwrap_err();
-    assert!(matches!(err, DeviceError::Usb { step: None, source: UsbError::Disconnected }));
+    assert!(matches!(
+        err,
+        DeviceError::Usb {
+            step: None,
+            source: UsbError::Disconnected
+        }
+    ));
     assert!(!saw_shutdown_probe(&card.into_inner()));
 }

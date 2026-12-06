@@ -19,7 +19,12 @@ fn first_poll_decoded() {
         .unwrap();
     assert!(matches!(
         *p,
-        Op::I2cPoll { addr: 0x66, data: &[0x99, 0x89, 0xed], mask: 0x40, expect: 0x40 }
+        Op::I2cPoll {
+            addr: 0x66,
+            data: &[0x99, 0x89, 0xed],
+            mask: 0x40,
+            expect: 0x40
+        }
     ));
 }
 
