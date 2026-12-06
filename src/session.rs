@@ -24,7 +24,21 @@ pub struct SessionConfig {
     pub auto_input: bool,
     /// How often the input is re-measured while streaming (with `auto_input`).
     pub input_recheck: Duration,
+    /// Called with what input detection finds (see [`InputEvent`]).
+    pub input_events: Option<InputListener>,
 }
+
+/// What input detection reports to [`SessionConfig::input_events`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputEvent {
+    /// The receiver measured this supported format.
+    Measured(&'static InputFormat),
+    /// The card is about to be set up again for this format (frames pause for a few seconds).
+    Reconfiguring(&'static InputFormat),
+}
+
+/// Receiver of [`InputEvent`]s; called from the capture thread.
+pub type InputListener = std::sync::Arc<dyn Fn(InputEvent) + Send + Sync>;
 
 /// Default for [`SessionConfig::input_recheck`].
 pub const INPUT_RECHECK: Duration = Duration::from_secs(2);
@@ -83,6 +97,12 @@ fn follow_input<T: Transport>(
     let Some(found) = detect(card.input_signature()?) else {
         return Ok(true);
     };
+    let emit = |e| {
+        if let Some(listener) = &cfg.input_events {
+            listener(e);
+        }
+    };
+    emit(InputEvent::Measured(found));
     if found == *current {
         return Ok(true);
     }
@@ -91,6 +111,7 @@ fn follow_input<T: Transport>(
         found.name,
         current.name
     );
+    emit(InputEvent::Reconfiguring(found));
     card.shutdown()?;
     *current = found;
     let (mode, encoder) = cfg.with_input(found).effective();

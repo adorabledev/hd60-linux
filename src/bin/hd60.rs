@@ -292,6 +292,7 @@ fn main() -> ExitCode {
         input,
         auto_input,
         input_recheck: hd60::session::INPUT_RECHECK,
+        input_events: None,
     };
     match capture(&cfg, &mut out, &stop) {
         Ok(()) => ExitCode::SUCCESS,

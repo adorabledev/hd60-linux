@@ -255,3 +255,33 @@ fn a_black_scene_after_a_live_picture_is_content_not_blank() {
     let c = s.handle(Event::Frame(CUR, Signal::Blank), t + secs(20.0));
     assert!(stops(&c).is_empty(), "no re-init during a long black scene");
 }
+
+#[test]
+fn reconfiguring_shows_switching_instead_of_no_signal() {
+    let (mut s, t) = sup();
+    s.handle(Event::Usage(true), t);
+    s.handle(Event::Frame(CUR, Signal::Live), t + secs(2.0));
+    s.handle(Event::Reconfiguring(CUR, "720p60".into()), t + secs(10.0));
+    assert_eq!(
+        s.showing_status(),
+        Some(&Status::Switching("720p60".into()))
+    );
+    // Setting the card up again takes ~4 s without frames: no "no signal", no re-init.
+    let c = s.handle(Event::Tick, t + secs(15.0));
+    assert!(stops(&c).is_empty());
+    assert_eq!(
+        s.showing_status(),
+        Some(&Status::Switching("720p60".into()))
+    );
+    s.handle(Event::Frame(CUR, Signal::Live), t + secs(15.5));
+    assert_eq!(s.showing_status(), None);
+}
+
+#[test]
+fn reconfiguring_from_an_old_session_is_ignored() {
+    let (mut s, t) = sup();
+    s.handle(Event::Usage(true), t);
+    s.handle(Event::Frame(CUR, Signal::Live), t + secs(2.0));
+    s.handle(Event::Reconfiguring(99, "720p60".into()), t + secs(3.0));
+    assert_eq!(s.showing_status(), None);
+}

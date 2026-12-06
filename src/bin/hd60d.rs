@@ -11,7 +11,7 @@ use hd60::loopback::Loopback;
 use hd60::picture::{Signal, render_status};
 use hd60::protocol::{EncoderSettings, MAX_BITRATE_KBPS};
 use hd60::pwsource::PipeWireSource;
-use hd60::session::SessionConfig;
+use hd60::session::{InputEvent, SessionConfig};
 use hd60::supervisor::{Command, Event, SessionSlots, Status, Supervisor, SupervisorConfig};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -101,6 +101,7 @@ fn status_lines(s: &Status) -> Vec<String> {
             l.push("Turn HDCP off on the console, then replug HDMI".into());
             l.push("Only 1080p inputs are supported".into());
         }
+        Status::Switching(input) => l.push(format!("Switching to {input} input…")),
         Status::Error(msg) => {
             l.push("Card error".into());
             l.push(msg.clone());
@@ -250,6 +251,7 @@ fn main() -> ExitCode {
             input: hd60::input::input(&args.input).unwrap_or(&hd60::input::INPUTS[0]),
             auto_input: args.input == "auto",
             input_recheck: hd60::session::INPUT_RECHECK,
+            input_events: None,
         },
         width: w,
         height: h,
@@ -292,6 +294,22 @@ fn main() -> ExitCode {
     };
     let mut current_session = 0u64;
     let (ended_tx, ended_rx): (Sender<SessionEnd>, Receiver<SessionEnd>) = channel();
+    // Input measurements from sessions: remembered for the next session (skipping a second
+    // setup for non-1080p sources) and shown while the card is being set up again.
+    let (input_tx, input_rx) = channel::<(u64, InputEvent)>();
+    let mut last_input = cfg.session.input;
+    let session_cfg =
+        |id: u64, start_with: &'static hd60::input::InputFormat| -> Arc<CaptureConfig> {
+            let mut c = (*cfg).clone();
+            if c.session.auto_input {
+                c.session.input = start_with;
+            }
+            let tx = input_tx.clone();
+            c.session.input_events = Some(Arc::new(move |e| {
+                let _ = tx.send((id, e));
+            }));
+            Arc::new(c)
+        };
     let mut sessions: HashMap<u64, Running> = HashMap::new();
     let mut slots = SessionSlots::default();
     let mut sup = Supervisor::new(SupervisorConfig::default());
@@ -353,6 +371,14 @@ fn main() -> ExitCode {
             );
             events.push(Event::Usage(in_use));
         }
+        while let Ok((id, e)) = input_rx.try_recv() {
+            match e {
+                InputEvent::Measured(found) => last_input = found,
+                InputEvent::Reconfiguring(found) => {
+                    events.push(Event::Reconfiguring(id, found.name.into()))
+                }
+            }
+        }
         while let Ok((id, result)) = ended_rx.try_recv() {
             if let Some(r) = sessions.remove(&id) {
                 let _ = r.thread.join();
@@ -362,7 +388,7 @@ fn main() -> ExitCode {
                     next,
                     spawn_session(
                         next,
-                        cfg.clone(),
+                        session_cfg(next, last_input),
                         &frames,
                         &audio_ring,
                         &picture_wanted,
@@ -405,7 +431,7 @@ fn main() -> ExitCode {
                                 id,
                                 spawn_session(
                                     id,
-                                    cfg.clone(),
+                                    session_cfg(id, last_input),
                                     &frames,
                                     &audio_ring,
                                     &picture_wanted,

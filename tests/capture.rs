@@ -59,6 +59,7 @@ mod for_input {
                 input: &hd60::input::INPUTS[0],
                 auto_input: false,
                 input_recheck: hd60::session::INPUT_RECHECK,
+                input_events: None,
             },
             width: 1920,
             height: 1080,

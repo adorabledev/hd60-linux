@@ -14,6 +14,8 @@ pub enum Event {
     Frame(u64, Signal),
     /// A capture session ended: `Ok` when it was asked to stop, `Err(message)` otherwise.
     SessionEnded(u64, Result<(), String>),
+    /// Session `id` is setting the card up again for a newly detected input format.
+    Reconfiguring(u64, String),
     /// Time passed.
     Tick,
 }
@@ -32,6 +34,8 @@ pub enum Status {
     Starting,
     NoSignal,
     Blank,
+    /// The card is being set up for another input format (named).
+    Switching(String),
     /// The card failed; the message says what to do.
     Error(String),
 }
@@ -171,6 +175,24 @@ impl Supervisor {
                             }
                         }
                     }
+                }
+            }
+            Event::Reconfiguring(id, input) => {
+                if let Session::Running {
+                    id: current,
+                    bad_since,
+                    started,
+                    last_frame,
+                    ..
+                } = &mut self.session
+                    && *current == id
+                {
+                    // Frames pause while the card is set up again: restart the first-frame
+                    // allowance so the watchdog doesn't call it "no signal".
+                    *bad_since = None;
+                    *started = now;
+                    *last_frame = None;
+                    self.status = Some(Status::Switching(input));
                 }
             }
             Event::Tick => {}
