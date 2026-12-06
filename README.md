@@ -62,7 +62,9 @@ to **HDMI IN** and anything you want to watch on with no delay to **HDMI OUT**.
   ffmpeg -i capture.ts -c copy capture.mp4
   ```
 
-`hd60d --help` lists the service options (output mode, bitrate, `--hw-decode`). To change them, run
+While only the microphone is used, hd60d decodes just the video keyframes (~5 fps) for signal
+checks, at a fraction of the CPU. `hd60d --help` lists the service options (output mode, bitrate,
+`--hw-decode`, and the experimental `--param` encoder overrides). To change them, run
 `systemctl --user edit hd60d` and override `ExecStart=`.
 
 ### Black picture or "Picture is blank"?
@@ -75,6 +77,12 @@ to **HDMI IN** and anything you want to watch on with no delay to **HDMI OUT**.
   inputs give a black picture. Set the source to 1080p.
 - **No HDMI signal:** the card only notices a newly connected source when it (re)starts; the camera
   retries automatically every few seconds.
+
+## Frame rate
+
+The camera runs at **59.94 fps**, the card's fixed encoder rate and the real rate of "60 Hz"
+consoles and TVs, so console sources map 1:1. A PC source at exactly 60.000 Hz drops a frame about
+every 17 s; set it to 59.94 Hz. Details in [docs/hardware-notes.md](docs/hardware-notes.md).
 
 ## Latency
 

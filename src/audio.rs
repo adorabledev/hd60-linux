@@ -51,6 +51,28 @@ impl AudioRing {
         n
     }
 
+    /// Like [`pop_into`](Self::pop_into) but for PipeWire's real-time thread: it never waits.
+    /// If the capture thread holds the ring right now, this cycle plays silence instead.
+    pub fn pop_into_realtime(&self, out: &mut [f32]) -> usize {
+        let Ok(mut b) = self.buf.try_lock() else {
+            out.fill(0.0);
+            return 0;
+        };
+        let n = b.len().min(out.len()) & !1;
+        for (dst, src) in out.iter_mut().zip(b.drain(..n)) {
+            *dst = src;
+        }
+        out[n..].fill(0.0);
+        n
+    }
+
+    /// Runs `f` while holding the ring's lock (for tests of contention).
+    #[doc(hidden)]
+    pub fn with_lock_held(&self, f: impl FnOnce()) {
+        let _guard = self.buf.lock().expect("audio ring");
+        f();
+    }
+
     pub fn clear(&self) {
         self.buf.lock().expect("audio ring").clear();
     }
@@ -66,7 +88,7 @@ pub enum AudioError {
 
 pub struct AudioDecoder {
     dec: ff::decoder::Audio,
-    resampler: Option<resampling::Context>,
+    resampler: Option<(resampling::Context, (ff::format::Sample, u64, u32))>,
     decoded: ff::frame::Audio,
     converted: ff::frame::Audio,
 }
@@ -97,17 +119,24 @@ impl AudioDecoder {
             return Ok(());
         }
         while self.dec.receive_frame(&mut self.decoded).is_ok() {
-            if self.resampler.is_none() {
-                self.resampler = Some(resampling::Context::get(
+            // (Re)build the resampler if the input format changes mid-stream.
+            let key = (
+                self.decoded.format(),
+                self.decoded.channel_layout().bits(),
+                self.decoded.rate(),
+            );
+            if self.resampler.as_ref().is_none_or(|(_, k)| *k != key) {
+                let ctx = resampling::Context::get(
                     self.decoded.format(),
                     self.decoded.channel_layout(),
                     self.decoded.rate(),
                     Sample::F32(Type::Packed),
                     ChannelLayout::STEREO,
                     RATE,
-                )?);
+                )?;
+                self.resampler = Some((ctx, key));
             }
-            let r = self.resampler.as_mut().expect("just set");
+            let (r, _) = self.resampler.as_mut().expect("just set");
             r.run(&self.decoded, &mut self.converted)?;
             let n = self.converted.samples() * CHANNELS as usize;
             let bytes = &self.converted.data(0)[..n * 4];

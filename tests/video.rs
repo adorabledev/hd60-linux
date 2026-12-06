@@ -119,3 +119,36 @@ fn frames_come_out_in_display_order() {
         );
     }
 }
+
+#[test]
+fn keyframes_only_mode_decodes_just_the_i_frames() {
+    // The fixture's GOP is 12 frames: I-frames at 0, 12 and 24.
+    let mut dec = VideoDecoder::new(320, 180, false).unwrap();
+    dec.set_keyframes_only(true);
+    assert_eq!(decode_all(&mut dec, &video_aus(TINY), 320, 180), 3);
+}
+
+#[test]
+fn leaving_keyframes_only_resumes_cleanly_at_the_next_keyframe() {
+    let aus = video_aus(TINY);
+    let mut dec = VideoDecoder::new(320, 180, false).unwrap();
+    dec.set_keyframes_only(true);
+    let mut n = 0;
+    for (au, pts) in &aus[..6] {
+        dec.decode(au, *pts, &mut |_| n += 1).unwrap();
+    }
+    // Back to full decoding mid-GOP: frames before the next I-frame would reference skipped
+    // frames, so nothing is output until then; after it, every frame.
+    dec.set_keyframes_only(false);
+    let mut after = Vec::new();
+    for (i, (au, pts)) in aus[6..].iter().enumerate() {
+        dec.decode(au, *pts, &mut |_| after.push(i + 6)).unwrap();
+    }
+    dec.flush(&mut |_| after.push(usize::MAX)).unwrap();
+    assert!(!after.is_empty());
+    assert!(
+        after.len() >= 12 && after.len() <= 14,
+        "{} frames after resuming: {after:?}",
+        after.len()
+    );
+}

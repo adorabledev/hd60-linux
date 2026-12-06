@@ -32,6 +32,8 @@ pub struct Demuxer {
     pmt_pid: Option<u16>,
     streams: HashMap<u16, StreamKind>,
     assembling: HashMap<u16, Vec<u8>>,
+    /// Last continuity counter seen per elementary-stream PID.
+    continuity: HashMap<u16, u8>,
 }
 
 impl Demuxer {
@@ -91,13 +93,52 @@ impl Demuxer {
         let Some(payload) = p.get(start..) else {
             return;
         };
+        let ends_unit = afc & 0x2 != 0 && Self::has_stuffing(p);
         if pid == PAT_PID {
             self.pat(unit_start, payload);
         } else if Some(pid) == self.pmt_pid {
             self.pmt(unit_start, payload);
         } else if self.streams.contains_key(&pid) {
+            let cc = p[3] & 0x0f;
+            match self.continuity.insert(pid, cc) {
+                Some(last) if last == cc => return, // duplicate packet, allowed once by the spec
+                Some(last) if (last + 1) & 0x0f != cc => {
+                    // Packets were lost: the frame being assembled is damaged; drop it rather
+                    // than hand the decoder something it can only conceal badly.
+                    if self.assembling.remove(&pid).is_some() {
+                        log::debug!("PID {pid:#x}: continuity break, dropped a damaged PES");
+                    }
+                    if !unit_start {
+                        return;
+                    }
+                }
+                _ => {}
+            }
             self.pes_payload(pid, unit_start, payload, out);
+            // Muxers (the HD60's and ffmpeg's) pad a PES's last packet with stuffing: the frame
+            // is complete now, so release it instead of waiting for the next one to start.
+            if ends_unit && let Some(buf) = self.assembling.remove(&pid) {
+                out.extend(self.finish(pid, &buf));
+            }
         }
+    }
+
+    /// Whether the adaptation field contains stuffing bytes (beyond PCR/OPCR/splice fields).
+    /// Fields we don't size here (private data, extension) count as "not stuffing".
+    fn has_stuffing(p: &[u8; PACKET]) -> bool {
+        let af_len = usize::from(p[4]);
+        if af_len == 0 {
+            return true; // a lone length byte pads the payload by one
+        }
+        let flags = p[5];
+        if flags & 0x03 != 0 {
+            return false;
+        }
+        let used = 1
+            + if flags & 0x10 != 0 { 6 } else { 0 }
+            + if flags & 0x08 != 0 { 6 } else { 0 }
+            + if flags & 0x04 != 0 { 1 } else { 0 };
+        af_len > used
     }
 
     /// Start of the PSI section in a unit-start payload (after the pointer field).

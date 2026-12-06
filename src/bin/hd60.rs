@@ -4,7 +4,7 @@ use clap::{Parser, Subcommand};
 use hd60::device::{Card, DeviceError};
 use hd60::firmware::{self, Firmware};
 use hd60::init_seq::{MODES, mode};
-use hd60::protocol::MAX_BITRATE_KBPS;
+use hd60::protocol::{EncoderSettings, MAX_BITRATE_KBPS};
 use hd60::recovery::{Action, next_action, next_attempt};
 use hd60::session::{SessionConfig, SessionEnd, run_session};
 use hd60::usb;
@@ -65,6 +65,10 @@ enum Cmd {
         /// Print progress.
         #[arg(short, long)]
         verbose: bool,
+        /// Advanced: override an encoder parameter, REG=VALUE (register hex, e.g. 5d7b=1000).
+        /// Unknown values can make the card stop responding until it is replugged.
+        #[arg(long = "param", value_name = "REG=VALUE", value_parser = EncoderSettings::parse_param)]
+        params: Vec<(u16, u32)>,
     },
 }
 
@@ -156,7 +160,7 @@ fn firmware_cmd(cmd: FirmwareCmd) -> ExitCode {
 }
 
 fn main() -> ExitCode {
-    let (mode_arg, bitrate, fw_path, output, verbose) = match Cli::parse().cmd {
+    let (mode_arg, bitrate, fw_path, output, verbose, params) = match Cli::parse().cmd {
         Cmd::Firmware(f) => return firmware_cmd(f),
         Cmd::Record {
             mode,
@@ -164,7 +168,8 @@ fn main() -> ExitCode {
             firmware,
             output,
             verbose,
-        } => (mode, bitrate, firmware, output, verbose),
+            params,
+        } => (mode, bitrate, firmware, output, verbose, params),
     };
     env_logger::Builder::new()
         .filter_level(if verbose {
@@ -212,7 +217,10 @@ fn main() -> ExitCode {
     }
     let cfg = SessionConfig {
         mode: mode(&mode_arg).expect("validated by clap"),
-        bitrate_kbps: bitrate,
+        encoder: EncoderSettings {
+            bitrate_kbps: bitrate,
+            params,
+        },
         firmware,
     };
     match capture(&cfg, &mut out, &stop) {

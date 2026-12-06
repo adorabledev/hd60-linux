@@ -9,7 +9,7 @@ use hd60::firmware::{self, Firmware};
 use hd60::init_seq::{MODES, mode};
 use hd60::loopback::Loopback;
 use hd60::picture::{Signal, render_status};
-use hd60::protocol::MAX_BITRATE_KBPS;
+use hd60::protocol::{EncoderSettings, MAX_BITRATE_KBPS};
 use hd60::pwsource::PipeWireSource;
 use hd60::session::SessionConfig;
 use hd60::supervisor::{Command, Event, SessionSlots, Status, Supervisor, SupervisorConfig};
@@ -55,6 +55,10 @@ struct Args {
     /// Print progress.
     #[arg(short, long)]
     verbose: bool,
+    /// Advanced: override an encoder parameter, REG=VALUE (register hex, e.g. 5d7b=1000).
+    /// Unknown values can make the card stop responding until it is replugged.
+    #[arg(long = "param", value_name = "REG=VALUE", value_parser = EncoderSettings::parse_param)]
+    params: Vec<(u16, u32)>,
 }
 
 fn mode_name(s: &str) -> Result<String, String> {
@@ -109,8 +113,11 @@ fn spawn_session(
     cfg: &Arc<CaptureConfig>,
     frames: &FrameOut,
     audio: &Option<Arc<AudioRing>>,
+    picture_wanted: &Arc<AtomicBool>,
+    attempt: u32,
     ended: &Sender<SessionEnd>,
 ) -> Running {
+    let picture_wanted = picture_wanted.clone();
     log::info!("starting card session {id}");
     let audio = audio.clone();
     let stop = Arc::new(AtomicBool::new(false));
@@ -124,7 +131,14 @@ fn spawn_session(
         .spawn(move || {
             // A panic must still end the session, or its slot would block every later start.
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                capture::run(&cfg, &s, &frames, audio_sink(&audio))
+                capture::run(
+                    &cfg,
+                    &s,
+                    &frames,
+                    audio_sink(&audio),
+                    &picture_wanted,
+                    attempt,
+                )
             }))
             .unwrap_or_else(|_| {
                 Err(DeviceError::Usb {
@@ -200,6 +214,9 @@ fn main() -> ExitCode {
     };
     let quit = Arc::new(AtomicBool::new(false));
     for sig in [signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM] {
+        // A second signal while shutting down exits at once (if the card hangs on shutdown).
+        signal_hook::flag::register_conditional_shutdown(sig, 1, Arc::clone(&quit))
+            .expect("signal handler");
         signal_hook::flag::register(sig, Arc::clone(&quit)).expect("signal handler");
     }
     log::info!("publishing {w}x{h} on {}", args.device.display());
@@ -207,7 +224,10 @@ fn main() -> ExitCode {
     let cfg = Arc::new(CaptureConfig {
         session: SessionConfig {
             mode: mode(&args.mode).expect("validated"),
-            bitrate_kbps: args.bitrate,
+            encoder: EncoderSettings {
+                bitrate_kbps: args.bitrate,
+                params: args.params.clone(),
+            },
             firmware,
         },
         width: w,
@@ -242,6 +262,7 @@ fn main() -> ExitCode {
     }
     notify_ready();
     let (mut camera_in_use, mut in_use) = (false, false);
+    let picture_wanted = Arc::new(AtomicBool::new(false));
     let (frame_tx, frame_rx) = std::sync::mpsc::sync_channel(2);
     let frames = FrameOut {
         session: 0,
@@ -274,7 +295,13 @@ fn main() -> ExitCode {
         } else {
             frame_period * 2
         };
-        let frame = frame_rx.recv_timeout(wait).ok();
+        let mut frame = frame_rx.recv_timeout(wait).ok();
+        // If the writer fell behind, show the newest frame and recycle the older ones.
+        while let Ok(newer) = frame_rx.try_recv() {
+            if let Some((_, _, old)) = frame.replace(newer) {
+                frames.pool.lock().expect("pool").push(old);
+            }
+        }
         let now = Instant::now();
         match camera.poll_usage(Duration::ZERO) {
             Ok(Some(u)) => {
@@ -284,6 +311,7 @@ fn main() -> ExitCode {
             Ok(None) => {}
             Err(e) => log::warn!("usage poll: {e}"),
         }
+        picture_wanted.store(camera_in_use, Ordering::Relaxed);
         let audio_in_use = audio_source.as_ref().is_some_and(PipeWireSource::in_use);
         if (camera_in_use || audio_in_use) != in_use {
             in_use = camera_in_use || audio_in_use;
@@ -311,7 +339,15 @@ fn main() -> ExitCode {
             if let Some(next) = slots.ended(id) {
                 sessions.insert(
                     next,
-                    spawn_session(next, &cfg, &frames, &audio_ring, &ended_tx),
+                    spawn_session(
+                        next,
+                        &cfg,
+                        &frames,
+                        &audio_ring,
+                        &picture_wanted,
+                        failures + 1,
+                        &ended_tx,
+                    ),
                 );
             }
             let result = result.map_err(|e| {
@@ -346,7 +382,15 @@ fn main() -> ExitCode {
                         if slots.request_start(id) {
                             sessions.insert(
                                 id,
-                                spawn_session(id, &cfg, &frames, &audio_ring, &ended_tx),
+                                spawn_session(
+                                    id,
+                                    &cfg,
+                                    &frames,
+                                    &audio_ring,
+                                    &picture_wanted,
+                                    failures + 1,
+                                    &ended_tx,
+                                ),
                             );
                         } else {
                             log::info!(

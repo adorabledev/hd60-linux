@@ -13,7 +13,8 @@ use std::time::Duration;
 const TIMEOUT: Duration = Duration::from_millis(1000);
 /// Bulk-IN transfers kept in flight on the TS endpoint.
 const TS_TRANSFERS: usize = 16;
-/// Bytes per TS transfer: 1024 TS packets, a multiple of the 512-byte max packet size.
+/// Bytes per TS transfer: small (16 KB, a multiple of the 512-byte max packet size) so data
+/// reaches the demuxer as it arrives rather than in large batches.
 const TS_TRANSFER_LEN: usize = 16 * 1024;
 
 fn map_err(e: TransferError) -> UsbError {
