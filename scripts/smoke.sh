@@ -13,14 +13,17 @@ cargo build -q --release
 out=$(mktemp --suffix=.ts)
 trap 'rm -f "$out"' EXIT
 
-timeout -s INT "$((secs + 10))" target/release/hd60 record -v -o "$out" "$@" &
+target/release/hd60 record -v -o "$out" "$@" &
 pid=$!
 sleep "$secs"; kill -INT "$pid" 2>/dev/null || true
+# Clean shutdown takes well under a second; give it 10 before calling it hung.
+for _ in $(seq 100); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
+if kill -0 "$pid" 2>/dev/null; then kill -KILL "$pid"; echo "FAIL: hd60 did not stop within 10 s of Ctrl+C"; exit 1; fi
 wait "$pid" && rc=0 || rc=$?
 [ "$rc" -eq 0 ] || { echo "FAIL: hd60 exited with $rc"; exit 1; }
 [ -s "$out" ] || { echo "FAIL: nothing recorded"; exit 1; }
 
-video=$(ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,width,height,r_frame_rate -of csv=p=0 "$out")
+video=$(ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,width,height,r_frame_rate -of csv=p=0 "$out" | grep -m1 .)
 echo "video: $video   size: $(du -h "$out" | cut -f1)"
 case "$video" in
   h264,1920,1080,60000/1001|h264,1280,720,60000/1001|h264,1920,1080,30000/1001) ;;
