@@ -49,9 +49,9 @@ struct Args {
     /// v4l2loopback device to publish on.
     #[arg(long, default_value = "/dev/video60")]
     device: PathBuf,
-    /// Decode on the CPU even if NVDEC is available.
+    /// Decode on the GPU (NVDEC): less CPU, but ~60 ms more latency than the default CPU decoder.
     #[arg(long)]
-    software_decode: bool,
+    hw_decode: bool,
     /// Print progress.
     #[arg(short, long)]
     verbose: bool,
@@ -195,7 +195,7 @@ fn main() -> ExitCode {
         },
         width: w,
         height: h,
-        prefer_hw_decode: !args.software_decode,
+        prefer_hw_decode: args.hw_decode,
     });
     let ring_len = (RATE * CHANNELS) as usize * AUDIO_BUFFER.as_millis() as usize / 1000;
     let audio_ring = Some(Arc::new(AudioRing::new(ring_len)));

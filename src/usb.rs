@@ -12,9 +12,9 @@ use std::time::Duration;
 
 const TIMEOUT: Duration = Duration::from_millis(1000);
 /// Bulk-IN transfers kept in flight on the TS endpoint.
-const TS_TRANSFERS: usize = 8;
+const TS_TRANSFERS: usize = 16;
 /// Bytes per TS transfer: 1024 TS packets, a multiple of the 512-byte max packet size.
-const TS_TRANSFER_LEN: usize = 188 * 1024;
+const TS_TRANSFER_LEN: usize = 16 * 1024;
 
 fn map_err(e: TransferError) -> UsbError {
     match e {

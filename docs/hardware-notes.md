@@ -61,3 +61,23 @@ the settings they change (one scaler write to `0x64`, 13 encoder parameters) wor
 - Front-panel hub on a test PC fails to enumerate the card (`error -71`); rear ports work.
 - The card sometimes dropped off the bus mid-init (I/O error around step 246, re-enumerating, once
   at full speed). Cured by a replug or plain retries; root cause unknown.
+
+## Latency
+
+Measured with `scripts/measure-latency.py` (screen flip → frame at `/dev/video60`, GPU as the
+source with the HD60 as an extended screen, so compositor and scanout are included).
+
+| Configuration | Median | Min | Max |
+|---|---|---|---|
+| NVDEC decode, 188 KB USB transfers | 367 ms | 352 | 471 |
+| CPU decode, 188 KB transfers | 306 ms | 290 | 403 |
+| **CPU decode, 16 KB transfers (default)** | **294 ms** | 276 | 394 |
+
+- `h264_cuvid` holds several frames before output; the CPU decoder is ~60 ms faster at about half a
+  core (vs 15 % for NVDEC). `hd60d --hw-decode` trades the latency back for CPU.
+- What remains is almost all the card: its H.264 encoder buffers frames (IBBP GOP, rate control)
+  before anything reaches USB. Removing B-frames would need the encoder's GOP registers decoded;
+  probing unknown encoder registers can wedge the card until it is physically replugged, so it was
+  not attempted unattended.
+- For playing *through* the capture, use the card's HDMI OUT (zero latency); the camera is for
+  streaming, recording and calls.
