@@ -1,0 +1,129 @@
+//! The real HD60 over Linux usbfs, via nusb. The only module that touches hardware.
+
+use crate::device::DeviceError;
+use crate::protocol::{EP_FW_OUT, EP_TS_IN, INTERFACE, PID, VID};
+use crate::session::TsSource;
+use crate::transport::{Transport, UsbError};
+use nusb::transfer::{Buffer, Bulk, ControlIn, ControlOut, ControlType, In, Out, Recipient, TransferError};
+use nusb::{Device, Endpoint, Interface, MaybeFuture, Speed};
+use std::time::Duration;
+
+const TIMEOUT: Duration = Duration::from_millis(1000);
+/// Bulk-IN transfers kept in flight on the TS endpoint.
+const TS_TRANSFERS: usize = 8;
+/// Bytes per TS transfer: 1024 TS packets, a multiple of the 512-byte max packet size.
+const TS_TRANSFER_LEN: usize = 188 * 1024;
+
+fn map_err(e: TransferError) -> UsbError {
+    match e {
+        TransferError::Stall => UsbError::Stall,
+        TransferError::Disconnected => UsbError::Disconnected,
+        TransferError::Cancelled => UsbError::Timeout,
+        other => UsbError::Io(other.to_string()),
+    }
+}
+
+fn io_err(e: impl std::fmt::Display) -> DeviceError {
+    DeviceError::Usb { step: None, source: UsbError::Io(e.to_string()) }
+}
+
+/// An opened, claimed HD60.
+pub struct NusbCard {
+    device: Device,
+    interface: Interface,
+    fw_out: Option<Endpoint<Bulk, Out>>,
+}
+
+/// Finds the HD60, insists on high speed, opens it and claims its interface.
+pub fn open() -> Result<NusbCard, DeviceError> {
+    let info = nusb::list_devices()
+        .wait()
+        .map_err(io_err)?
+        .find(|d| d.vendor_id() == VID && d.product_id() == PID)
+        .ok_or(DeviceError::NotFound)?;
+    if info.speed() != Some(Speed::High) {
+        return Err(DeviceError::FullSpeed);
+    }
+    let device = info.open().wait().map_err(io_err)?;
+    let interface = device.claim_interface(INTERFACE).wait().map_err(io_err)?;
+    Ok(NusbCard { device, interface, fw_out: None })
+}
+
+impl NusbCard {
+    /// USB port reset; the card re-enumerates and must be opened again.
+    pub fn reset(&self) -> Result<(), UsbError> {
+        self.device.reset().wait().map_err(|e| UsbError::Io(e.to_string()))
+    }
+
+    /// Starts streaming from the TS endpoint.
+    pub fn ts_stream(&self) -> Result<TsStream, UsbError> {
+        let ep = self.interface.endpoint::<Bulk, In>(EP_TS_IN).map_err(|e| UsbError::Io(e.to_string()))?;
+        Ok(TsStream { ep })
+    }
+}
+
+impl Transport for NusbCard {
+    fn control_in(&mut self, req: u8, value: u16, index: u16, len: u16) -> Result<Vec<u8>, UsbError> {
+        let data = ControlIn {
+            control_type: ControlType::Vendor,
+            recipient: Recipient::Device,
+            request: req,
+            value,
+            index,
+            length: len,
+        };
+        self.device.control_in(data, TIMEOUT).wait().map_err(map_err)
+    }
+
+    fn control_out(&mut self, req: u8, value: u16, index: u16, data: &[u8]) -> Result<(), UsbError> {
+        let data = ControlOut {
+            control_type: ControlType::Vendor,
+            recipient: Recipient::Device,
+            request: req,
+            value,
+            index,
+            data,
+        };
+        self.device.control_out(data, TIMEOUT).wait().map_err(map_err)
+    }
+
+    fn bulk_out(&mut self, ep: u8, data: &[u8]) -> Result<(), UsbError> {
+        debug_assert_eq!(ep, EP_FW_OUT, "the HD60 has one bulk OUT endpoint");
+        if self.fw_out.is_none() {
+            let e = self.interface.endpoint::<Bulk, Out>(ep).map_err(|e| UsbError::Io(e.to_string()))?;
+            self.fw_out = Some(e);
+        }
+        let out = self.fw_out.as_mut().expect("just set");
+        out.submit(Buffer::from(data.to_vec()));
+        match out.wait_next_complete(TIMEOUT) {
+            Some(c) => c.status.map_err(map_err),
+            None => {
+                out.cancel_all();
+                Err(UsbError::Timeout)
+            }
+        }
+    }
+}
+
+/// The MPEG-TS stream, with [`TS_TRANSFERS`] reads always queued so the card never stalls.
+pub struct TsStream {
+    ep: Endpoint<Bulk, In>,
+}
+
+impl TsSource for TsStream {
+    fn next(&mut self, timeout: Duration) -> Result<Option<Vec<u8>>, UsbError> {
+        while self.ep.pending() < TS_TRANSFERS {
+            let buf = self.ep.allocate(TS_TRANSFER_LEN);
+            self.ep.submit(buf);
+        }
+        let Some(c) = self.ep.wait_next_complete(timeout) else {
+            return Ok(None);
+        };
+        c.status.map_err(map_err)?;
+        let chunk = c.buffer[..c.actual_len].to_vec();
+        let mut buf = c.buffer;
+        buf.clear();
+        self.ep.submit(buf);
+        Ok(Some(chunk))
+    }
+}

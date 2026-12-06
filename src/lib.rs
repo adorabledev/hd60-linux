@@ -6,4 +6,6 @@ pub mod firmware;
 pub mod init_seq;
 pub mod ops;
 pub mod protocol;
+pub mod session;
 pub mod transport;
+pub mod usb;
