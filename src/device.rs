@@ -46,6 +46,10 @@ pub enum DeviceError {
     NotFound,
     #[error("the HD60 is connected at USB full speed; unplug it and plug it back in")]
     FullSpeed,
+    #[error("no permission to use the HD60; install udev/70-elgato-hd60.rules and replug the card")]
+    Access,
+    #[error("another program is using the HD60 (another hd60, OBS, or Elgato software)")]
+    Busy,
 }
 
 /// One HD60 behind a [`Transport`].

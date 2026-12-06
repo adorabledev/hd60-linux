@@ -5,7 +5,7 @@ use hd60::device::{Card, DeviceError};
 use hd60::firmware::{self, Firmware};
 use hd60::init_seq::{MODES, mode};
 use hd60::protocol::MAX_BITRATE_KBPS;
-use hd60::recovery::{Action, next_action};
+use hd60::recovery::{Action, next_action, next_attempt};
 use hd60::session::{SessionConfig, SessionEnd, run_session};
 use hd60::usb;
 use std::fs::File;
@@ -155,8 +155,7 @@ fn capture(cfg: &SessionConfig, out: &mut dyn Write, stop: &AtomicBool) -> Resul
             }
             Err(e) => (e, None),
         };
-        // A failure after streaming started is a fresh problem, not one more failed start.
-        attempt = if streamed { 1 } else { attempt + 1 };
+        attempt = next_attempt(attempt, &err, streamed);
         let action = next_action(&err, attempt);
         if let (Action::ResetThenRetry, Some(card)) = (action, &opened)
             && let Err(e) = card.reset()

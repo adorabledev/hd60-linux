@@ -48,3 +48,32 @@ fn not_found_keeps_waiting() {
         );
     }
 }
+
+#[test]
+fn not_found_does_not_count_as_a_failure() {
+    use hd60::recovery::next_attempt;
+    let mut attempt = 0;
+    for _ in 0..10 {
+        attempt = next_attempt(attempt, &DeviceError::NotFound, false);
+    }
+    attempt = next_attempt(attempt, &mid_init_io(), false);
+    assert_eq!(attempt, 1);
+    let a = next_action(&mid_init_io(), attempt);
+    assert!(
+        matches!(a, Action::RetryNow | Action::ResetThenRetry),
+        "got {a:?}"
+    );
+}
+
+#[test]
+fn failure_after_streaming_restarts_count() {
+    use hd60::recovery::next_attempt;
+    assert_eq!(next_attempt(4, &mid_init_io(), true), 1);
+    assert_eq!(next_attempt(4, &mid_init_io(), false), 5);
+}
+
+#[test]
+fn access_and_busy_give_up() {
+    assert_eq!(next_action(&DeviceError::Access, 1), Action::GiveUp);
+    assert_eq!(next_action(&DeviceError::Busy, 1), Action::GiveUp);
+}

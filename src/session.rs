@@ -30,8 +30,9 @@ pub trait TsSource {
     fn next(&mut self, timeout: Duration) -> Result<Option<Vec<u8>>, UsbError>;
 }
 
-/// Runs one session. `sink` returns `false` to end the session. The card is shut down before
-/// returning `Ok`; after a stream error it is not, because the card is gone or wedged.
+/// Runs one session. `sink` returns `false` to end the session. A shutdown is attempted before
+/// returning `Ok` (its failure is logged, not returned); after a stream error it is skipped,
+/// because the card is gone or wedged.
 pub fn run_session<T: Transport, S: TsSource>(
     card: &mut Card<T>,
     src: &mut S,
@@ -56,6 +57,10 @@ pub fn run_session<T: Transport, S: TsSource>(
             }
         }
     };
-    card.shutdown()?;
+    // The session already ended for a reason the caller asked for; a failed power-down must not
+    // turn that into an error (a closed pipe would otherwise re-init the card in a loop).
+    if let Err(e) = card.shutdown() {
+        log::warn!("card shutdown failed: {e}");
+    }
     Ok(end)
 }

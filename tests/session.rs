@@ -96,3 +96,19 @@ fn source_error_skips_shutdown() {
     ));
     assert!(!saw_shutdown_probe(&card.into_inner()));
 }
+
+#[test]
+fn sink_closed_survives_failed_shutdown() {
+    // Count the calls boot + init make, so the first shutdown call can be made to fail.
+    let mut probe = unbooted_card();
+    let stop = AtomicBool::new(false);
+    assert!(!probe.is_booted().unwrap());
+    probe.boot(&cfg().firmware).unwrap();
+    probe.run(cfg().mode.seq, None, &stop).unwrap();
+    let first_shutdown_call = probe.into_inner().calls.len();
+
+    let mut card = unbooted_card();
+    card.transport_mut().fail_at_call = Some(first_shutdown_call);
+    let end = run_session(&mut card, &mut chunks(3), &cfg(), &mut |_| false, &stop).unwrap();
+    assert_eq!(end, SessionEnd::SinkClosed);
+}

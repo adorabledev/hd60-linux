@@ -32,6 +32,16 @@ fn io_err(e: impl std::fmt::Display) -> DeviceError {
     }
 }
 
+/// Opening/claiming failures that retrying or replugging cannot fix get their own errors.
+fn open_err(e: nusb::Error) -> DeviceError {
+    match e.kind() {
+        nusb::ErrorKind::PermissionDenied => DeviceError::Access,
+        nusb::ErrorKind::Busy => DeviceError::Busy,
+        nusb::ErrorKind::NotFound | nusb::ErrorKind::Disconnected => DeviceError::NotFound,
+        _ => io_err(e),
+    }
+}
+
 /// An opened, claimed HD60.
 pub struct NusbCard {
     device: Device,
@@ -49,8 +59,8 @@ pub fn open() -> Result<NusbCard, DeviceError> {
     if info.speed() != Some(Speed::High) {
         return Err(DeviceError::FullSpeed);
     }
-    let device = info.open().wait().map_err(io_err)?;
-    let interface = device.claim_interface(INTERFACE).wait().map_err(io_err)?;
+    let device = info.open().wait().map_err(open_err)?;
+    let interface = device.claim_interface(INTERFACE).wait().map_err(open_err)?;
     Ok(NusbCard {
         device,
         interface,
