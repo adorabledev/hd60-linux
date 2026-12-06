@@ -55,3 +55,47 @@ fn bitrate_ignores_other_writes() {
     assert!(bitrate_override(&[0xa9, 0x83, 0x59, 0x7b, 0, 0, 0, 0], 10000).is_none());
     assert!(bitrate_override(&[0x99, 0x89, 0xed], 10000).is_none());
 }
+
+mod settings {
+    use hd60::protocol::{EncoderSettings, encode_param};
+
+    #[test]
+    fn explicit_parameter_rewrites_its_register() {
+        let s = EncoderSettings {
+            bitrate_kbps: None,
+            params: vec![(0x5d7b, 1000)],
+        };
+        let w = s.rewrite(&[0xa9, 0x83, 0x5d, 0x7b, 0, 0, 0, 0]).unwrap();
+        assert_eq!(&w[4..], &encode_param(1000));
+        assert!(s.rewrite(&[0xa9, 0x83, 0x59, 0x7b, 0, 0, 0, 0]).is_none());
+    }
+
+    #[test]
+    fn explicit_parameter_wins_over_bitrate() {
+        let s = EncoderSettings {
+            bitrate_kbps: Some(10000),
+            params: vec![(0xf37a, 1234)],
+        };
+        let w = s.rewrite(&[0xa9, 0x83, 0xf3, 0x7a, 0, 0, 0, 0]).unwrap();
+        assert_eq!(&w[4..], &encode_param(1234));
+    }
+
+    #[test]
+    fn default_changes_nothing() {
+        assert!(
+            EncoderSettings::default()
+                .rewrite(&[0xa9, 0x83, 0xf3, 0x7a, 0, 0, 0, 0])
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn parses_reg_equals_value() {
+        assert_eq!(
+            EncoderSettings::parse_param("5d7b=1000"),
+            Ok((0x5d7b, 1000))
+        );
+        assert_eq!(EncoderSettings::parse_param("cb7a=0x2"), Ok((0xcb7a, 2)));
+        assert!(EncoderSettings::parse_param("zz=1").is_err());
+    }
+}

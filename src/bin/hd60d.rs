@@ -9,7 +9,7 @@ use hd60::firmware::{self, Firmware};
 use hd60::init_seq::{MODES, mode};
 use hd60::loopback::Loopback;
 use hd60::picture::{Signal, render_status};
-use hd60::protocol::MAX_BITRATE_KBPS;
+use hd60::protocol::{EncoderSettings, MAX_BITRATE_KBPS};
 use hd60::pwsource::PipeWireSource;
 use hd60::session::SessionConfig;
 use hd60::supervisor::{Command, Event, SessionSlots, Status, Supervisor, SupervisorConfig};
@@ -55,6 +55,10 @@ struct Args {
     /// Print progress.
     #[arg(short, long)]
     verbose: bool,
+    /// Advanced: override an encoder parameter, REG=VALUE (register hex, e.g. 5d7b=1000).
+    /// Unknown values can make the card stop responding until it is replugged.
+    #[arg(long = "param", value_name = "REG=VALUE", value_parser = EncoderSettings::parse_param)]
+    params: Vec<(u16, u32)>,
 }
 
 fn mode_name(s: &str) -> Result<String, String> {
@@ -207,7 +211,10 @@ fn main() -> ExitCode {
     let cfg = Arc::new(CaptureConfig {
         session: SessionConfig {
             mode: mode(&args.mode).expect("validated"),
-            bitrate_kbps: args.bitrate,
+            encoder: EncoderSettings {
+                bitrate_kbps: args.bitrate,
+                params: args.params.clone(),
+            },
             firmware,
         },
         width: w,

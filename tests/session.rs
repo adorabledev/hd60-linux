@@ -35,7 +35,7 @@ fn unbooted_card() -> Card<FakeCard> {
 fn cfg() -> SessionConfig {
     SessionConfig {
         mode: mode("1080p60").unwrap(),
-        bitrate_kbps: None,
+        encoder: Default::default(),
         firmware: Firmware::parse(MINIMAL_FW).unwrap(),
     }
 }
@@ -104,7 +104,9 @@ fn sink_closed_survives_failed_shutdown() {
     let stop = AtomicBool::new(false);
     assert!(!probe.is_booted().unwrap());
     probe.boot(&cfg().firmware).unwrap();
-    probe.run(cfg().mode.seq, None, &stop).unwrap();
+    probe
+        .run(cfg().mode.seq, &Default::default(), &stop)
+        .unwrap();
     let first_shutdown_call = probe.into_inner().calls.len();
 
     let mut card = unbooted_card();

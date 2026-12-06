@@ -12,7 +12,7 @@ const POLL_INTERVAL: Duration = Duration::from_millis(250);
 
 pub struct SessionConfig {
     pub mode: &'static Mode,
-    pub bitrate_kbps: Option<u32>,
+    pub encoder: crate::protocol::EncoderSettings,
     pub firmware: Firmware,
 }
 
@@ -49,7 +49,7 @@ pub fn run_session<T: Transport, S: TsSource>(
         );
         card.boot(&cfg.firmware)?;
     }
-    let end = if !card.run(cfg.mode.seq, cfg.bitrate_kbps, stop)? {
+    let end = if !card.run(cfg.mode.seq, &cfg.encoder, stop)? {
         SessionEnd::Stopped
     } else {
         loop {

@@ -5,8 +5,8 @@ use crate::firmware::{Firmware, FirmwareError};
 use crate::init_seq::STOP_SEQ;
 use crate::ops::Op;
 use crate::protocol::{
-    EP_FW_OUT, FW_GO, I2C_ENCODER, I2C_READ_INDEX, REQ_I2C_R, REQ_I2C_W, REQ_ID, REQ_ID_VALUE,
-    REQ_STATUS, bitrate_override, i2c_read_value, i2c_write_payload,
+    EP_FW_OUT, EncoderSettings, FW_GO, I2C_ENCODER, I2C_READ_INDEX, REQ_I2C_R, REQ_I2C_W, REQ_ID,
+    REQ_ID_VALUE, REQ_STATUS, i2c_read_value, i2c_write_payload,
 };
 use crate::transport::{Transport, UsbError};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -119,10 +119,10 @@ impl<T: Transport> Card<T> {
     pub fn run(
         &mut self,
         seq: &[Op],
-        bitrate_kbps: Option<u32>,
+        encoder: &EncoderSettings,
         stop: &AtomicBool,
     ) -> Result<bool, DeviceError> {
-        let finished = self.replay(seq, bitrate_kbps, Some(stop), true);
+        let finished = self.replay(seq, encoder, Some(stop), true);
         self.step = None;
         finished
     }
@@ -130,7 +130,7 @@ impl<T: Transport> Card<T> {
     /// Stops the encoder and powers the card's processor down, as Elgato's app does on quit.
     /// Returns `Ok(true)` once the card acknowledged the power-down.
     pub fn shutdown(&mut self) -> Result<bool, DeviceError> {
-        self.replay(STOP_SEQ, None, None, false)?;
+        self.replay(STOP_SEQ, &EncoderSettings::default(), None, false)?;
         for _ in 0..SHUTDOWN_ROUNDS {
             self.i2c_write(I2C_ENCODER, &SHUTDOWN_PROBE)?;
             let ack = self.i2c_read(I2C_ENCODER, 3)?;
@@ -147,7 +147,7 @@ impl<T: Transport> Card<T> {
     fn replay(
         &mut self,
         seq: &[Op],
-        bitrate_kbps: Option<u32>,
+        encoder: &EncoderSettings,
         stop: Option<&AtomicBool>,
         track: bool,
     ) -> Result<bool, DeviceError> {
@@ -158,19 +158,17 @@ impl<T: Transport> Card<T> {
             if track {
                 self.step = Some(i);
             }
-            self.exec(op, bitrate_kbps)?;
+            self.exec(op, encoder)?;
         }
         Ok(true)
     }
 
-    fn exec(&mut self, op: &Op, bitrate_kbps: Option<u32>) -> Result<(), DeviceError> {
+    fn exec(&mut self, op: &Op, encoder: &EncoderSettings) -> Result<(), DeviceError> {
         match *op {
-            Op::I2cWrite { addr, data } => {
-                match bitrate_kbps.and_then(|k| bitrate_override(data, k)) {
-                    Some(rewritten) if addr == I2C_ENCODER => self.i2c_write(addr, &rewritten),
-                    _ => self.i2c_write(addr, data),
-                }
-            }
+            Op::I2cWrite { addr, data } => match encoder.rewrite(data) {
+                Some(rewritten) if addr == I2C_ENCODER => self.i2c_write(addr, &rewritten),
+                _ => self.i2c_write(addr, data),
+            },
             Op::I2cRead { addr, len } => self.i2c_read(addr, len).map(drop),
             Op::I2cPoll {
                 addr,

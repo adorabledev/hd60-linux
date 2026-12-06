@@ -70,3 +70,64 @@ fn garbage_prefix_is_skipped() {
     let pes = demux_all(std::iter::once(data));
     assert_eq!(count(&pes, StreamKind::Video), 25);
 }
+
+/// Index of the n-th 188-byte packet of `pid` that does not start a PES.
+fn nth_continuation_packet(ts: &[u8], pid: u16, n: usize) -> usize {
+    ts.chunks(188)
+        .enumerate()
+        .filter(|(_, p)| (u16::from(p[1] & 0x1f) << 8 | u16::from(p[2])) == pid && p[1] & 0x40 == 0)
+        .nth(n)
+        .map(|(i, _)| i)
+        .unwrap()
+}
+
+#[test]
+fn a_frame_missing_a_packet_is_dropped_not_passed_on() {
+    let clean = demux_all(std::iter::once(TINY.to_vec()));
+    // The fixture's video PID (ffmpeg's default first stream PID).
+    let video_pid = 0x100;
+    let victim = nth_continuation_packet(TINY, video_pid, 10);
+    let mut damaged = TINY.to_vec();
+    damaged.drain(victim * 188..(victim + 1) * 188);
+    let got = demux_all(std::iter::once(damaged));
+    assert_eq!(
+        count(&got, StreamKind::Video),
+        24,
+        "exactly the damaged frame must be dropped"
+    );
+    // Every frame that survives is byte-identical to the clean one.
+    for v in got.iter().filter(|p| p.kind == StreamKind::Video) {
+        assert!(clean.contains(v), "a damaged frame leaked through");
+    }
+    assert_eq!(
+        count(&got, StreamKind::Audio),
+        count(&clean, StreamKind::Audio)
+    );
+}
+
+/// The last packet of a video PES is padded with adaptation-field stuffing (the HD60 and ffmpeg
+/// both do this); the frame must be released right then, not when the next frame starts (up to a
+/// frame period later).
+#[test]
+fn video_frame_is_released_on_its_stuffed_last_packet() {
+    let mut d = Demuxer::new();
+    let mut released = 0;
+    let mut video_starts_seen = 0;
+    for p in TINY.chunks(188) {
+        let pid = u16::from(p[1] & 0x1f) << 8 | u16::from(p[2]);
+        if pid == 0x100 && p[1] & 0x40 != 0 {
+            // A new video frame starts: every earlier frame must already be out.
+            assert_eq!(
+                released, video_starts_seen,
+                "frame {video_starts_seen} was held until the next one started"
+            );
+            video_starts_seen += 1;
+        }
+        released += d
+            .push(p)
+            .iter()
+            .filter(|x| x.kind == StreamKind::Video)
+            .count();
+    }
+    assert_eq!(released, 25);
+}

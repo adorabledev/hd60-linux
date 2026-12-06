@@ -67,3 +67,43 @@ pub fn bitrate_override(op_data: &[u8], kbps: u32) -> Option<[u8; 8]> {
     out[4..].copy_from_slice(&encode_param(value));
     Some(out)
 }
+
+/// Changes applied to the encoder's parameter writes while an init sequence is replayed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EncoderSettings {
+    /// Average bitrate; derives the rate-control registers like Elgato's app.
+    pub bitrate_kbps: Option<u32>,
+    /// Raw `(register, value)` overrides (registers as written after `a9 83`, e.g. 0x5d7b).
+    /// They win over values derived from the bitrate.
+    pub params: Vec<(u16, u32)>,
+}
+
+impl EncoderSettings {
+    /// The rewritten 8-byte write for `op_data` if any setting applies to it.
+    pub fn rewrite(&self, op_data: &[u8]) -> Option<[u8; 8]> {
+        let d: [u8; 8] = op_data.try_into().ok()?;
+        if d[..2] != [0xa9, 0x83] {
+            return None;
+        }
+        let reg = u16::from_be_bytes([d[2], d[3]]);
+        if let Some(&(_, value)) = self.params.iter().rev().find(|(r, _)| *r == reg) {
+            let mut out = d;
+            out[4..].copy_from_slice(&encode_param(value));
+            return Some(out);
+        }
+        self.bitrate_kbps.and_then(|k| bitrate_override(op_data, k))
+    }
+
+    /// Parses `REG=VALUE` (register in hex; value decimal or 0x-hex).
+    pub fn parse_param(s: &str) -> Result<(u16, u32), String> {
+        let (reg, value) = s.split_once('=').ok_or("expected REG=VALUE")?;
+        let reg = u16::from_str_radix(reg.trim_start_matches("0x"), 16)
+            .map_err(|e| format!("register: {e}"))?;
+        let value = match value.strip_prefix("0x") {
+            Some(hex) => u32::from_str_radix(hex, 16),
+            None => value.parse(),
+        }
+        .map_err(|e| format!("value: {e}"))?;
+        Ok((reg, value))
+    }
+}
