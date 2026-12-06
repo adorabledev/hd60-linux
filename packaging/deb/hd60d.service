@@ -1,0 +1,18 @@
+[Unit]
+Description=Elgato HD60 as a camera and microphone (hd60-linux)
+Documentation=https://github.com/adorabledev/hd60-linux
+# v4l2loopback only reports /dev/video60 as a camera once hd60d has opened it, and WirePlumber
+# does not re-check devices later: start before WirePlumber so the camera is listed.
+After=pipewire.service
+Wants=pipewire.service
+Before=wireplumber.service
+ConditionPathExists=/dev/video60
+
+[Service]
+Type=notify
+ExecStart=/usr/bin/hd60d
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

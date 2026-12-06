@@ -11,9 +11,6 @@ cd "$(dirname "$0")"
 BINDIR="$HOME/.local/bin"
 UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 FW="${XDG_DATA_HOME:-$HOME/.local/share}/hd60/hd60-bridge.bin"
-ELGATO_URL="https://edge.elgato.com/egc/macos/egcm/2.11.14/final/Game_Capture_HD_2.11.14.zip"
-ELGATO_SHA256="e00efce3433cad902400c610f4816fbecce414868a53aec70ef2d8ded9c1ba74"
-ELGATO_LIB="Game Capture HD.app/Contents/Frameworks/BeddoLibrary.dylib"
 DEPS=(cargo pkg-config clang libclang-dev libavcodec-dev libavformat-dev libavutil-dev libswscale-dev
       libswresample-dev libpipewire-0.3-dev v4l2loopback-dkms v4l-utils curl unzip)
 
@@ -63,12 +60,8 @@ sudo udevadm settle
 if "$BINDIR/hd60" firmware status >/dev/null 2>&1; then
     say "Firmware already installed"
 else
-    say "Fetching the card's firmware from Elgato's Game Capture HD 2.11.14 download"
-    echo "   The firmware is Elgato's; it is downloaded from Elgato and installed for your use only."
-    tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
-    curl -fL --progress-bar -o "$tmp/egc.zip" "$ELGATO_URL"
-    echo "$ELGATO_SHA256  $tmp/egc.zip" | sha256sum -c --quiet
-    unzip -p "$tmp/egc.zip" "$ELGATO_LIB" | "$BINDIR/hd60" firmware install -
+    say "Fetching the card's firmware from Elgato (it is Elgato's; installed for your use only)"
+    scripts/fetch-firmware.sh "$BINDIR/hd60"
 fi
 
 say "Installing the user service"
