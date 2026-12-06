@@ -1,60 +1,108 @@
 # hd60-linux
 
-A Linux driver for the **original Elgato Game Capture HD60** (USB `0fd9:005c`, which calls
-itself "Game Capture HD" over USB). This card is not UVC and has no kernel driver; this project
-drives it from userspace.
+A Linux driver for the **original Elgato Game Capture HD60** (USB `0fd9:005c`; it calls itself
+"Game Capture HD" over USB). This card is not UVC and has no kernel driver; hd60-linux drives it
+from userspace and makes it behave like any other capture device:
 
-> Not affiliated with or endorsed by Elgato / Corsair. Not for the HD60 S, S+, X or Pro.
+- **Camera "Elgato HD60"** (`/dev/video60`, also listed by PipeWire) for OBS, browsers, video calls
+  and GNOME Camera: 1920×1080 at 59.94 fps (or 720p60 / 1080p30).
+- **Microphone "Elgato HD60 Audio"** (PipeWire) with the HDMI audio.
+- **On demand:** the card starts when an app opens the camera or the microphone and stops 5 s after
+  the last one closes. Status screens instead of black: *Starting…*, *No HDMI signal*, *Picture is
+  blank (HDCP / unsupported input)*, *Card error* with what to do.
+- **Lossless recording** of the card's own H.264 stream with `hd60 record`.
 
-**Status: phase 1** — `hd60 record` captures the card's untouched H.264/MPEG-TS stream.
-Coming next: a virtual camera for OBS, browsers and video calls, and a PipeWire audio source.
+> Not affiliated with or endorsed by Elgato / Corsair. Not for the HD60 S, S+, X or Pro (the S+ and
+> X are UVC and work without a driver).
 
 ## Install
 
+Ubuntu 26.04 (other distributions: same pieces, different package names).
+
 ```sh
-cargo build --release
-sudo install -m644 udev/70-elgato-hd60.rules /etc/udev/rules.d/
-sudo udevadm control --reload && sudo udevadm trigger
+./install.sh --deps      # first time: installs build/runtime packages with apt
+./install.sh             # later updates
 ```
+
+This builds the driver, installs `hd60` and `hd60d` to `~/.local/bin`, a udev rule (card access
+without root), the v4l2loopback configuration (`/dev/video60`), downloads the card's firmware from
+Elgato (see below) and enables the `hd60d` user service. `./install.sh --uninstall` removes it all.
+
+A Debian package can be built with `cargo deb` (`cargo install cargo-deb`); after installing it,
+run `/usr/share/hd60/fetch-firmware.sh` once per user.
+
+With Secure Boot, v4l2loopback is built by DKMS and must be signed with an enrolled key (MOK).
 
 ### Firmware
 
-The card needs Elgato's bridge firmware uploaded at every power-on. It is Elgato's, so this
-repository does not include it. Until this project ships its own extractor, use the one from
-[hd60-macos](https://github.com/fbritoferreira/hd60-macos) on the official
-`Game_Capture_HD_2.11.14.zip` (macOS download; works on Linux, no Mac needed) and install it:
-
-```sh
-mkdir -p ~/.local/share/hd60
-python3 -I tools/extract-firmware.py path/to/BeddoLibrary.dylib ~/.local/share/hd60/hd60-bridge.bin
-```
-
-The tested image has SHA-256 `285bae6c7313fe12be513ca6c7a1c6790eb0ff8071a8e306170987004d941ebb`.
+The card needs Elgato's bridge firmware uploaded at every power-on. It is Elgato's, so it is not in
+this repository: `install.sh` (or `scripts/fetch-firmware.sh`) downloads Elgato's official
+*Game Capture HD 2.11.14* for macOS from Elgato, checks its SHA-256, and runs
+`hd60 firmware install -`, which extracts the firmware to `~/.local/share/hd60/hd60-bridge.bin`.
+`hd60 firmware status` checks it (tested image: SHA-256 `285bae6c…941ebb`).
 
 ## Use
 
+Plug the card into a **rear** USB port (some front-panel hubs fail to connect it), connect the source
+to **HDMI IN** and anything you want to watch on with no delay to **HDMI OUT**.
+
+- **OBS:** add *Video Capture Device (V4L2)* → *Elgato HD60*, or *Video Capture Device (PipeWire)*;
+  add *Audio Input Capture* → *Elgato HD60 Audio* for sound.
+- **Browsers, calls, GNOME Camera:** pick *Elgato HD60* as the camera.
+- **Record** the untouched stream (when no app is using the camera):
+
+  ```sh
+  hd60 record -o capture.ts            # Ctrl+C to stop; ~270 MB/min at the default bitrate
+  hd60 record -m 720p60 -b 20000 -o small.ts
+  ffmpeg -i capture.ts -c copy capture.mp4
+  ```
+
+`hd60d --help` lists the service options (output mode, bitrate, `--hw-decode`). To change them, run
+`systemctl --user edit hd60d` and override `ExecStart=`.
+
+### Black picture or "Picture is blank"?
+
+- **HDCP:** consoles encrypt HDMI by default and the card then delivers black, by design. Turn HDCP
+  off (PS4: *Settings › System › Enable HDCP*; PS5: *Settings › System › HDMI*) and then **unplug and
+  replug the HDMI cable**: the console only applies it on a new HDMI connection. This project does
+  not and will not bypass HDCP.
+- **Input format:** only **1080p** inputs (60/59.94/50/30/25 Hz) are supported; 720p and 576p
+  inputs give a black picture. Set the source to 1080p.
+- **No HDMI signal:** the card only notices a newly connected source when it (re)starts; the camera
+  retries automatically every few seconds.
+
+## Latency
+
+About **0.3 s** from the source to an app (median 294 ms measured), almost all of it the card's
+hardware H.264 encoder. Fine for streaming, recording and calls; for playing, watch the card's HDMI
+OUT. Details and measurements: [docs/hardware-notes.md](docs/hardware-notes.md).
+
+## Troubleshooting
+
 ```sh
-hd60 record -o capture.ts                  # Ctrl+C to stop
-hd60 record | ffplay -fflags nobuffer -flags low_delay -framedrop -
-hd60 record -m 720p60 -b 20000 -o small.ts # output mode and average bitrate (kbit/s)
+journalctl --user -u hd60d -f                    # service log (add -v to ExecStart for detail)
+hd60 firmware status
+v4l2-ctl --list-devices                          # is /dev/video60 there?
+wpctl status | grep -i elgato                    # are the camera and microphone listed?
 ```
 
-Plug the card into a **rear** USB port; some front-panel hubs fail to connect it.
+If the camera is missing from apps after reinstalling, restart WirePlumber
+(`systemctl --user restart wireplumber`): it only checks devices when it starts, and the service is
+ordered before it at login for this reason.
 
-### Black picture?
+## Development
 
-If the console has **HDCP** enabled the card records pure black and silence, by design. Turn
-HDCP off (PS4: *Settings › System › Enable HDCP*) and then **unplug and replug the HDMI cable**:
-the console only applies the change on a new HDMI connection. This project does not and will
-not bypass HDCP.
-
-`scripts/smoke.sh 15` records 15 seconds and tells no-signal, HDCP-blanked and live picture apart.
+`cargo test` runs the unit tests (a fake card stands in for the hardware). Hardware tests are
+`#[ignore]`d; `cargo test -- --ignored` runs them with the card, v4l2loopback and PipeWire present.
+`scripts/smoke.sh` records and checks a clip; `scripts/measure-latency.py` and
+`scripts/gpu-hdmi-mode.py` use the PC's own GPU as the HDMI source. Design and plans:
+[docs/superpowers](docs/superpowers).
 
 ## Credits
 
-The USB protocol and the init sequences (`src/init_seq.rs`, generated by
-`tools/gen_init_seq.py`) come from [hd60-macos](https://github.com/fbritoferreira/hd60-macos)
-by Filipe Brito Ferreira (MIT, see `THIRD_PARTY/hd60-macos-LICENSE`), which builds on
+The USB protocol and the init sequences (`src/init_seq.rs`, generated by `tools/gen_init_seq.py`)
+come from [hd60-macos](https://github.com/fbritoferreira/hd60-macos) by Filipe Brito Ferreira (MIT,
+see `THIRD_PARTY/hd60-macos-LICENSE`), which builds on
 [elgato-gchd](https://github.com/tolga9009/elgato-gchd).
 
 ## License
