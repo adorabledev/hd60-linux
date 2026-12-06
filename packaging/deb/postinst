@@ -3,6 +3,10 @@ set -e
 if [ "$1" = configure ]; then
     udevadm control --reload || true
     modprobe v4l2loopback 2>/dev/null || true
+    if [ ! -e /dev/video60 ]; then
+        echo "hd60-linux: /dev/video60 is not there yet (v4l2loopback loaded with other options, or" >&2
+        echo "  not signed for Secure Boot). Reboot, then check with: hd60 doctor" >&2
+    fi
     udevadm trigger --action=add --sysname-match=video60 || true
     udevadm trigger --action=change --subsystem-match=usb --attr-match=idVendor=0fd9 || true
     if command -v systemctl >/dev/null 2>&1; then

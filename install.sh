@@ -1,20 +1,31 @@
 #!/usr/bin/env bash
 # hd60-linux installer: builds the driver, installs the camera/audio service for this user and the
 # system pieces it needs (udev rule, v4l2loopback config), and installs Elgato's firmware.
-#
-#   ./install.sh              install or update
-#   ./install.sh --deps       also install build/runtime dependencies with apt
-#   ./install.sh --uninstall  remove everything this script installed (firmware is kept)
 set -euo pipefail
 cd "$(dirname "$0")"
+
+usage() {
+    cat <<'EOF'
+Usage: ./install.sh [--deps | --uninstall | --help]
+
+  (no option)   build and install (or update) for the current user
+  --deps        also install the build and runtime packages with apt (Debian/Ubuntu)
+  --uninstall   remove what this script installed (the firmware is kept)
+  --help        show this help
+
+The udev rule and the v4l2loopback configuration are installed with sudo.
+EOF
+}
 
 BINDIR="$HOME/.local/bin"
 UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 FW="${XDG_DATA_HOME:-$HOME/.local/share}/hd60/hd60-bridge.bin"
 DEPS=(cargo pkg-config clang libclang-dev libavcodec-dev libavformat-dev libavutil-dev libswscale-dev
-      libswresample-dev libpipewire-0.3-dev v4l2loopback-dkms v4l-utils curl unzip)
+      libswresample-dev libavdevice-dev libavfilter-dev libpipewire-0.3-dev v4l2loopback-dkms v4l-utils
+      curl unzip)
 
 say() { printf '\033[1m==> %s\033[0m\n' "$*"; }
+warn() { printf '\033[1;33m!!  %s\033[0m\n' "$*"; }
 
 uninstall() {
     say "Stopping and removing the user service"
@@ -29,11 +40,17 @@ uninstall() {
     say "Done. The firmware stays at $FW; delete it by hand if you want."
 }
 
-if [[ ${1:-} == --uninstall ]]; then uninstall; exit 0; fi
-if [[ ${1:-} == --deps ]]; then
-    say "Installing dependencies with apt (sudo)"
-    sudo apt-get install -y "${DEPS[@]}"
-fi
+case "${1:-}" in
+    "") ;;
+    --deps)
+        say "Installing dependencies with apt (sudo)"
+        sudo apt-get update
+        sudo apt-get install -y "${DEPS[@]}"
+        ;;
+    --uninstall) uninstall; exit 0 ;;
+    -h|--help) usage; exit 0 ;;
+    *) usage >&2; exit 2 ;;
+esac
 
 say "Building"
 cargo build --release --locked
@@ -50,10 +67,10 @@ if [[ ! -e /dev/video60 || ! -e /dev/video61 ]]; then
     systemctl --user stop hd60d.service 2>/dev/null || true
     if ! lsmod | awk '$1 == "v4l2loopback" {exit 1}'; then
         if ! sudo modprobe -r v4l2loopback 2>/dev/null; then
-            echo "   v4l2loopback is in use by another program; reboot to get /dev/video60"
+            warn "v4l2loopback is in use by another program; reboot to get /dev/video60"
         fi
     fi
-    sudo modprobe v4l2loopback || true
+    sudo modprobe v4l2loopback || warn "could not load v4l2loopback (with Secure Boot it must be signed with an enrolled key)"
 fi
 # udev can race the first module load; re-apply permissions (and the card's, if plugged in).
 sudo udevadm trigger --action=add --sysname-match=video60 || true
@@ -76,5 +93,14 @@ systemctl --user restart hd60d.service
 # Let WirePlumber see /dev/video60 as a camera now that hd60d has opened it.
 systemctl --user restart wireplumber.service 2>/dev/null || true
 
+if [[ ! -e /dev/video60 ]]; then
+    warn "/dev/video60 is missing, so the camera can't start yet. Reboot, then run: hd60 doctor"
+    exit 1
+fi
 say "Installed. \"Elgato HD60\" is now a camera and \"Elgato HD60 Audio\" a microphone."
-echo "   Logs: journalctl --user -u hd60d -f      Record: hd60 record -o capture.ts (when the camera is not in use)"
+echo "   Check the setup:  $BINDIR/hd60 doctor"
+echo "   Logs:             journalctl --user -u hd60d -f"
+case ":$PATH:" in
+    *":$BINDIR:"*) ;;
+    *) echo "   Note: $BINDIR is not on your PATH yet; log out and in (or add it) to run hd60 by name." ;;
+esac

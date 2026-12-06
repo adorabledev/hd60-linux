@@ -21,7 +21,7 @@ make help           # everything else
   handshake). The real init tables are replayed in full. Media code uses
   `tests/fixtures/tiny.ts` (how it was made is in `tests/fixtures/README.md`).
 - `make test-hardware` runs the `#[ignore]` tests: the card, v4l2loopback (`/dev/video60`), the
-  PipeWire source, NVDEC and real recordings. It stops the service while it runs.
+  PipeWire source, NVDEC and real recordings. It pauses the service while it runs and restarts it afterwards.
 - New behaviour gets a failing test first; hardware findings get a test that pins the measured
   values (see `tests/input.rs`, `tests/picture.rs`).
 

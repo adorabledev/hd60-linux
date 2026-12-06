@@ -40,7 +40,10 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: check-${{ hashFiles('Cargo.lock') }}
+          key: check-${{ hashFiles('Cargo.lock') }}-${{ github.run_id }}
+          restore-keys: |
+            check-${{ hashFiles('Cargo.lock') }}-
+            check-
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
@@ -63,7 +66,10 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: msrv-${{ hashFiles('Cargo.lock') }}
+          key: msrv-${{ hashFiles('Cargo.lock') }}-${{ github.run_id }}
+          restore-keys: |
+            msrv-${{ hashFiles('Cargo.lock') }}-
+            msrv-
       - run: cargo check --locked --all-targets
 
   package:
@@ -75,18 +81,23 @@ jobs:
       - name: System packages
         run: apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends $DEPS dpkg-dev
       - uses: actions/checkout@v7
-      - name: Rust (stable) and cargo-deb
+      - name: Rust (stable)
         run: |
           curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-          "$HOME/.cargo/bin/cargo" install --locked cargo-deb
       - uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
+            ~/.cargo/bin/cargo-deb
             target
-          key: package-${{ hashFiles('Cargo.lock') }}
+          key: package-${{ hashFiles('Cargo.lock') }}-${{ github.run_id }}
+          restore-keys: |
+            package-${{ hashFiles('Cargo.lock') }}-
+            package-
+      - name: cargo-deb (cached)
+        run: command -v cargo-deb >/dev/null || cargo install --locked cargo-deb
       - run: cargo deb --locked
       - name: Install the package on this clean system
         run: |

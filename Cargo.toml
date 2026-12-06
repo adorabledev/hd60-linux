@@ -26,7 +26,8 @@ thiserror = "2.0.21"
 
 [package.metadata.deb]
 name = "hd60-linux"
-maintainer = "adorabledev"
+maintainer = "adorabledev <6127024+adorabledev@users.noreply.github.com>"
+copyright = "2026 hd60-linux contributors; init sequences 2026 Filipe Brito Ferreira (MIT)"
 extended-description = """\
 Userspace driver for the original Elgato Game Capture HD60 (USB 0fd9:005c): \
 the card appears as the camera "Elgato HD60" and the microphone "Elgato HD60 Audio", \

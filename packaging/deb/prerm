@@ -2,4 +2,5 @@
 set -e
 if [ "$1" = remove ]; then
     systemctl --global disable hd60d.service || true
+    echo "hd60-linux: running hd60d services keep going until logout; stop them with: systemctl --user stop hd60d" >&2
 fi

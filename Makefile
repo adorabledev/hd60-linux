@@ -16,8 +16,8 @@ test: ## Run the test suite (no hardware needed)
 test-hardware: ## Run hardware tests (card, v4l2loopback, PipeWire; pauses the service)
 	-systemctl --user stop hd60d.service
 	HD60_FIRMWARE=$${HD60_FIRMWARE:-$(HOME)/.local/share/hd60/hd60-bridge.bin} \
-		$(CARGO) test --release --locked -- --ignored --test-threads=1
-	-systemctl --user start hd60d.service
+		$(CARGO) test --release --locked -- --ignored --test-threads=1; \
+		status=$$?; systemctl --user start hd60d.service; exit $$status
 
 lint: ## Formatting and clippy checks, as CI runs them
 	$(CARGO) fmt --check

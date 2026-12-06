@@ -12,7 +12,7 @@ like any other capture device:
 - **Microphone "Elgato HD60 Audio"** with the HDMI audio, through PipeWire.
 - **On demand:** the card starts when an app opens the camera or microphone and stops 5 s after the
   last one closes. Instead of a black picture you see what's going on: *Starting…*,
-  *No HDMI signal*, *Picture is blank (HDCP)*, *Switching to 720p input…*, *Card error* with
+  *No HDMI signal*, *Picture is blank (HDCP)*, *Switching to 720p60 input…*, *Card error* with
   what to do.
 - **Automatic input detection:** 1080p, 720p and 576p sources, measured by the card's HDMI
   receiver, including format changes mid-stream.

@@ -100,7 +100,7 @@ fn status_lines(s: &Status) -> Vec<String> {
         Status::Blank => {
             l.push("Picture is blank".into());
             l.push("Turn HDCP off on the console, then replug HDMI".into());
-            l.push("Only 1080p inputs are supported".into());
+            l.push("Supported inputs: 1080p, 720p and 576p".into());
         }
         Status::Switching(input) => l.push(format!("Switching to {input} input…")),
         Status::Error(msg) => {

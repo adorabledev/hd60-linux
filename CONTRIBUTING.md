@@ -14,7 +14,7 @@ Thanks for helping! Useful contributions, roughly in order of how much they help
 - Read [docs/architecture.md](docs/architecture.md) and [docs/development.md](docs/development.md).
 - Write the failing test first; most logic can be tested against the fake card (`src/fake.rs`).
 - `make check` must pass (format, clippy with `-D warnings`, tests). CI runs the same in
-  Ubuntu 26.04, plus a build with the minimum supported Rust (1.88) and the Debian package.
+  Ubuntu 26.04, plus a check with the minimum supported Rust (1.88) and the Debian package.
 - Describe hardware testing in the pull request: source, input format, what you checked.
 - Don't add Elgato's firmware, Elgato software, or recordings of copyrighted content to the
   repository.
