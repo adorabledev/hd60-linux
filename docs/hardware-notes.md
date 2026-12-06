@@ -111,10 +111,25 @@ written, value descrambled). Decoded so far (1080p60 values):
 Many other values only make sense in their low 16 bits (e.g. `ab7b`, `d57b` = 1920; `a97b`,
 `cb7b`, `d37b` = 1080): their high half is scrambled differently.
 
-**B-frames (latency research, open):** the stream is IBBP (2 B-frames), which costs reorder delay
+**Register address scrambling (partly solved):** an address byte pair `r0 r1` maps to a 16-bit
+encoder address `((r1 ^ 0x6e) << 8) | (r0 ^ 0xd7)`. That yields a consistent address space:
+`0x14xx` = GOP and rate control (`1400` = GOP size 12, `1424` = average bitrate, `140c` = minimum,
+…), `0x156x` = **input timing** (`156a` = 2199 = total pixels/line − 1, `1564` = 1125 total lines,
+`1566` = 191 = sync + back porch − 1: exactly 1080p — the likely reason non-1080p inputs are
+black), `0x158x` = H.264 VUI (`1580`/`1582` colour primaries/matrix = 1 = BT.709, `1584`/`1586`
+time scale, `158a` = 1001). The layout differs from the chip elgato-gchd documents, so gchd's
+names cannot be used directly.
+
+**B-frames (latency research, stopped):** the stream is IBBP (2 B-frames), which costs reorder delay
 in the encoder and decoder. elgato-gchd names the same encoder's setting (`v_gop_struct`,
 "distance between anchor frames", sharing register 0x1518 with `v_gop_size`), but the HD60's
 register addresses are scrambled differently and the mapping isn't a plain XOR (known pairs:
 gchd 0x1584/0x1586/0x1588/0x1532/0x1534/0x1538 ↔ HD60 537b/517b/5d7b/f37a/fd7a/db7a). Setting
 `cb7a`, `4b7b`, `557b`, `4d7b`, `b97b`, `bd7f`, `ff7a` to 0 left the GOP unchanged and harmless;
 putting a structure byte into `d77a` (0x0118) **froze the encoder until a USB replug**.
+Also tried (2026-12-06): `c77a`, `c17a`, `d57a` (0/12): no effect; `f77a` = 1: froze the encoder
+(a USB reset does not help; only a power cycle does); `ef7a` = 1: that session produced nothing,
+the next one was fine. Every register Elgato's sequence writes once in the GOP/rate block has
+now been tried; the B-frame structure is in a register Elgato never writes. Expected gain if
+found: ~50 ms (2 frames of encoder reordering + 1 of decoder reordering) of the ~290 ms; most of
+the latency is the encoder's internal pipeline and rate-control buffer.
