@@ -70,12 +70,14 @@ pub struct CaptureConfig {
 
 /// Runs one session until `stop` is set or the card fails. Frames go to `frames`; while
 /// `picture_wanted` is false only keyframes are decoded (≈5 fps, enough for signal checks).
+/// `attempt` (consecutive failures including this run) decides whether a failure resets USB.
 pub fn run(
     cfg: &CaptureConfig,
     stop: &AtomicBool,
     frames: &FrameOut,
     mut audio: Option<AudioSink>,
     picture_wanted: &AtomicBool,
+    attempt: u32,
 ) -> Result<(), DeviceError> {
     let nusb_card = usb::open()?;
     let mut src = nusb_card
@@ -112,5 +114,16 @@ pub fn run(
         }
         true
     };
-    run_session(&mut card, &mut src, &cfg.session, &mut sink, stop).map(drop)
+    let result = run_session(&mut card, &mut src, &cfg.session, &mut sink, stop).map(drop);
+    // Same policy as the recorder: some failures are worth a USB port reset before the retry.
+    if let Err(e) = &result
+        && next_action(e, attempt) == Action::ResetThenRetry
+    {
+        drop(src);
+        log::info!("resetting the HD60's USB port before retrying");
+        if let Err(re) = card.into_inner().reset() {
+            log::warn!("USB reset failed: {re}");
+        }
+    }
+    result
 }

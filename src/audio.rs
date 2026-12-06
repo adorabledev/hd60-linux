@@ -88,7 +88,7 @@ pub enum AudioError {
 
 pub struct AudioDecoder {
     dec: ff::decoder::Audio,
-    resampler: Option<resampling::Context>,
+    resampler: Option<(resampling::Context, (ff::format::Sample, u64, u32))>,
     decoded: ff::frame::Audio,
     converted: ff::frame::Audio,
 }
@@ -119,17 +119,24 @@ impl AudioDecoder {
             return Ok(());
         }
         while self.dec.receive_frame(&mut self.decoded).is_ok() {
-            if self.resampler.is_none() {
-                self.resampler = Some(resampling::Context::get(
+            // (Re)build the resampler if the input format changes mid-stream.
+            let key = (
+                self.decoded.format(),
+                self.decoded.channel_layout().bits(),
+                self.decoded.rate(),
+            );
+            if self.resampler.as_ref().is_none_or(|(_, k)| *k != key) {
+                let ctx = resampling::Context::get(
                     self.decoded.format(),
                     self.decoded.channel_layout(),
                     self.decoded.rate(),
                     Sample::F32(Type::Packed),
                     ChannelLayout::STEREO,
                     RATE,
-                )?);
+                )?;
+                self.resampler = Some((ctx, key));
             }
-            let r = self.resampler.as_mut().expect("just set");
+            let (r, _) = self.resampler.as_mut().expect("just set");
             r.run(&self.decoded, &mut self.converted)?;
             let n = self.converted.samples() * CHANNELS as usize;
             let bytes = &self.converted.data(0)[..n * 4];

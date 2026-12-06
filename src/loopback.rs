@@ -226,7 +226,10 @@ impl Loopback {
             let mut ev: Event = unsafe { std::mem::zeroed() };
             match ioctl(&self.file, VIDIOC_DQEVENT, &mut ev) {
                 Ok(()) if ev.type_ == V4L2_EVENT_PRI_CLIENT_USAGE => {
-                    latest = Some(ev.u[0] as u32 != 0);
+                    // struct v4l2_event_client_usage { __u32 count; } at the start of the union.
+                    let count =
+                        u32::from_ne_bytes(ev.u[0].to_ne_bytes()[..4].try_into().expect("4 bytes"));
+                    latest = Some(count != 0);
                 }
                 Ok(()) => {}
                 Err(e) if e.raw_os_error() == Some(libc::ENOENT) => return Ok(latest),

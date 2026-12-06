@@ -114,6 +114,7 @@ fn spawn_session(
     frames: &FrameOut,
     audio: &Option<Arc<AudioRing>>,
     picture_wanted: &Arc<AtomicBool>,
+    attempt: u32,
     ended: &Sender<SessionEnd>,
 ) -> Running {
     let picture_wanted = picture_wanted.clone();
@@ -130,7 +131,14 @@ fn spawn_session(
         .spawn(move || {
             // A panic must still end the session, or its slot would block every later start.
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                capture::run(&cfg, &s, &frames, audio_sink(&audio), &picture_wanted)
+                capture::run(
+                    &cfg,
+                    &s,
+                    &frames,
+                    audio_sink(&audio),
+                    &picture_wanted,
+                    attempt,
+                )
             }))
             .unwrap_or_else(|_| {
                 Err(DeviceError::Usb {
@@ -206,6 +214,9 @@ fn main() -> ExitCode {
     };
     let quit = Arc::new(AtomicBool::new(false));
     for sig in [signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM] {
+        // A second signal while shutting down exits at once (if the card hangs on shutdown).
+        signal_hook::flag::register_conditional_shutdown(sig, 1, Arc::clone(&quit))
+            .expect("signal handler");
         signal_hook::flag::register(sig, Arc::clone(&quit)).expect("signal handler");
     }
     log::info!("publishing {w}x{h} on {}", args.device.display());
@@ -284,7 +295,13 @@ fn main() -> ExitCode {
         } else {
             frame_period * 2
         };
-        let frame = frame_rx.recv_timeout(wait).ok();
+        let mut frame = frame_rx.recv_timeout(wait).ok();
+        // If the writer fell behind, show the newest frame and recycle the older ones.
+        while let Ok(newer) = frame_rx.try_recv() {
+            if let Some((_, _, old)) = frame.replace(newer) {
+                frames.pool.lock().expect("pool").push(old);
+            }
+        }
         let now = Instant::now();
         match camera.poll_usage(Duration::ZERO) {
             Ok(Some(u)) => {
@@ -322,7 +339,15 @@ fn main() -> ExitCode {
             if let Some(next) = slots.ended(id) {
                 sessions.insert(
                     next,
-                    spawn_session(next, &cfg, &frames, &audio_ring, &picture_wanted, &ended_tx),
+                    spawn_session(
+                        next,
+                        &cfg,
+                        &frames,
+                        &audio_ring,
+                        &picture_wanted,
+                        failures + 1,
+                        &ended_tx,
+                    ),
                 );
             }
             let result = result.map_err(|e| {
@@ -363,6 +388,7 @@ fn main() -> ExitCode {
                                     &frames,
                                     &audio_ring,
                                     &picture_wanted,
+                                    failures + 1,
                                     &ended_tx,
                                 ),
                             );

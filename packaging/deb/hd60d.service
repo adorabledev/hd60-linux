@@ -7,6 +7,8 @@ Documentation=https://github.com/adorabledev/hd60-linux
 # does not re-check devices later: start before WirePlumber so the camera is listed.
 After=pipewire.service
 Wants=pipewire.service
+# Restart with PipeWire, so the audio source comes back when PipeWire is restarted.
+PartOf=pipewire.service
 Before=wireplumber.service
 ConditionPathExists=/dev/video60
 
