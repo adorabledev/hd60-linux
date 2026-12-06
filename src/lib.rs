@@ -3,3 +3,4 @@
 pub mod firmware;
 pub mod init_seq;
 pub mod ops;
+pub mod protocol;
