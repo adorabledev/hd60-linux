@@ -34,6 +34,9 @@ pub struct VideoDecoder {
     scaled: ff::frame::Video,
     out: Vec<u8>,
     errors_logged: bool,
+    keyframes_only: bool,
+    /// After leaving keyframes-only mode, feed nothing until the next IDR access unit.
+    wait_for_key: bool,
 }
 
 impl VideoDecoder {
@@ -63,12 +66,33 @@ impl VideoDecoder {
                         scaled: ff::frame::Video::empty(),
                         out: vec![0; out_w as usize * out_h as usize * 2],
                         errors_logged: false,
+                        keyframes_only: false,
+                        wait_for_key: false,
                     });
                 }
                 Err(e) => log::info!("decoder {name} unavailable: {e}"),
             }
         }
         Err(VideoError::NoDecoder)
+    }
+
+    /// Decode only I-frames (≈5 fps for the HD60's 12-frame GOP) when nobody watches the picture
+    /// but the signal must still be checked. Turning it off resumes at the next keyframe.
+    pub fn set_keyframes_only(&mut self, on: bool) {
+        if on == self.keyframes_only {
+            return;
+        }
+        self.keyframes_only = on;
+        self.dec.skip_frame(if on {
+            ff::Discard::NonKey
+        } else {
+            ff::Discard::Default
+        });
+        if !on {
+            // Drop what the skipped frames left half-done and restart at the next IDR.
+            self.dec.flush();
+            self.wait_for_key = true;
+        }
     }
 
     /// The FFmpeg decoder in use: `h264_cuvid` (GPU) or `h264` (CPU).
@@ -84,6 +108,12 @@ impl VideoDecoder {
         pts: Option<i64>,
         on_frame: &mut dyn FnMut(&[u8]),
     ) -> Result<(), VideoError> {
+        if self.wait_for_key {
+            if !contains_idr(au) {
+                return Ok(());
+            }
+            self.wait_for_key = false;
+        }
         let mut packet = ff::Packet::copy(au);
         packet.set_pts(pts);
         if let Err(e) = self.dec.send_packet(&packet) {
@@ -153,4 +183,10 @@ impl VideoDecoder {
         }
         Ok(())
     }
+}
+
+/// Whether an Annex B access unit contains an IDR slice (NAL type 5).
+pub fn contains_idr(au: &[u8]) -> bool {
+    au.windows(4)
+        .any(|w| w[..3] == [0, 0, 1] && w[3] & 0x1f == 5)
 }

@@ -113,8 +113,10 @@ fn spawn_session(
     cfg: &Arc<CaptureConfig>,
     frames: &FrameOut,
     audio: &Option<Arc<AudioRing>>,
+    picture_wanted: &Arc<AtomicBool>,
     ended: &Sender<SessionEnd>,
 ) -> Running {
+    let picture_wanted = picture_wanted.clone();
     log::info!("starting card session {id}");
     let audio = audio.clone();
     let stop = Arc::new(AtomicBool::new(false));
@@ -128,7 +130,7 @@ fn spawn_session(
         .spawn(move || {
             // A panic must still end the session, or its slot would block every later start.
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                capture::run(&cfg, &s, &frames, audio_sink(&audio))
+                capture::run(&cfg, &s, &frames, audio_sink(&audio), &picture_wanted)
             }))
             .unwrap_or_else(|_| {
                 Err(DeviceError::Usb {
@@ -249,6 +251,7 @@ fn main() -> ExitCode {
     }
     notify_ready();
     let (mut camera_in_use, mut in_use) = (false, false);
+    let picture_wanted = Arc::new(AtomicBool::new(false));
     let (frame_tx, frame_rx) = std::sync::mpsc::sync_channel(2);
     let frames = FrameOut {
         session: 0,
@@ -291,6 +294,7 @@ fn main() -> ExitCode {
             Ok(None) => {}
             Err(e) => log::warn!("usage poll: {e}"),
         }
+        picture_wanted.store(camera_in_use, Ordering::Relaxed);
         let audio_in_use = audio_source.as_ref().is_some_and(PipeWireSource::in_use);
         if (camera_in_use || audio_in_use) != in_use {
             in_use = camera_in_use || audio_in_use;
@@ -318,7 +322,7 @@ fn main() -> ExitCode {
             if let Some(next) = slots.ended(id) {
                 sessions.insert(
                     next,
-                    spawn_session(next, &cfg, &frames, &audio_ring, &ended_tx),
+                    spawn_session(next, &cfg, &frames, &audio_ring, &picture_wanted, &ended_tx),
                 );
             }
             let result = result.map_err(|e| {
@@ -353,7 +357,14 @@ fn main() -> ExitCode {
                         if slots.request_start(id) {
                             sessions.insert(
                                 id,
-                                spawn_session(id, &cfg, &frames, &audio_ring, &ended_tx),
+                                spawn_session(
+                                    id,
+                                    &cfg,
+                                    &frames,
+                                    &audio_ring,
+                                    &picture_wanted,
+                                    &ended_tx,
+                                ),
                             );
                         } else {
                             log::info!(
