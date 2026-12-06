@@ -9,8 +9,9 @@ use std::time::{Duration, Instant};
 pub enum Event {
     /// Whether any app is streaming from the camera.
     Usage(bool),
-    /// The classification of the latest decoded frame of the current session.
-    Frame(Signal),
+    /// The classification of a decoded frame from session `id` (frames of other sessions are
+    /// ignored: a re-initialised session must not be judged by its predecessor's frames).
+    Frame(u64, Signal),
     /// A capture session ended: `Ok` when it was asked to stop, `Err(message)` otherwise.
     SessionEnded(u64, Result<(), String>),
     /// Time passed.
@@ -44,6 +45,11 @@ pub struct SupervisorConfig {
     pub reinit_after: Duration,
     /// Delay before restarting after a failed session.
     pub retry_after: Duration,
+    /// A session that has delivered no frame this long after starting counts as "no signal"
+    /// (booting the card takes 2-4 s).
+    pub first_frame_timeout: Duration,
+    /// A running session whose frames stop for this long counts as "no signal".
+    pub frame_timeout: Duration,
 }
 
 impl Default for SupervisorConfig {
@@ -52,6 +58,8 @@ impl Default for SupervisorConfig {
             grace: Duration::from_secs(5),
             reinit_after: Duration::from_secs(6),
             retry_after: Duration::from_secs(2),
+            first_frame_timeout: Duration::from_secs(8),
+            frame_timeout: Duration::from_secs(3),
         }
     }
 }
@@ -59,8 +67,15 @@ impl Default for SupervisorConfig {
 #[derive(Debug)]
 enum Session {
     Off,
-    Running { id: u64, bad_since: Option<Instant> },
-    Waiting { until: Instant },
+    Running {
+        id: u64,
+        bad_since: Option<Instant>,
+        started: Instant,
+        last_frame: Option<Instant>,
+    },
+    Waiting {
+        until: Instant,
+    },
 }
 
 pub struct Supervisor {
@@ -96,15 +111,23 @@ impl Supervisor {
                 self.in_use = true;
                 self.stop_at = None;
                 if matches!(self.session, Session::Off) {
-                    self.start(&mut out, Status::Starting);
+                    self.start(&mut out, Status::Starting, now);
                 }
             }
             Event::Usage(false) => {
                 self.in_use = false;
                 self.stop_at = Some(now + self.cfg.grace);
             }
-            Event::Frame(signal) => {
-                if let Session::Running { bad_since, .. } = &mut self.session {
+            Event::Frame(frame_id, signal) => {
+                if let Session::Running {
+                    id,
+                    bad_since,
+                    last_frame,
+                    ..
+                } = &mut self.session
+                    && *id == frame_id
+                {
+                    *last_frame = Some(now);
                     match signal {
                         Signal::Live => {
                             *bad_since = None;
@@ -156,19 +179,37 @@ impl Supervisor {
             self.status = Some(Status::Idle);
             return;
         }
+        // Watchdog: no frames at all (or no more frames) means no usable signal.
+        if let Session::Running {
+            started,
+            last_frame,
+            bad_since,
+            ..
+        } = &mut self.session
+        {
+            let starved = match last_frame {
+                None => now.duration_since(*started) >= self.cfg.first_frame_timeout,
+                Some(t) => now.duration_since(*t) >= self.cfg.frame_timeout,
+            };
+            if starved {
+                bad_since.get_or_insert(now);
+                self.status = Some(Status::NoSignal);
+            }
+        }
         match self.session {
             Session::Running {
                 id,
                 bad_since: Some(since),
+                ..
             } if now.duration_since(since) >= self.cfg.reinit_after => {
                 out.push(Command::StopSession(id));
                 let keep = self.status.clone().unwrap_or(Status::Starting);
-                self.start(out, keep);
+                self.start(out, keep, now);
             }
             Session::Waiting { until } if now >= until => {
                 if self.in_use {
                     let keep = self.status.clone().unwrap_or(Status::Starting);
-                    self.start(out, keep);
+                    self.start(out, keep, now);
                 } else {
                     self.session = Session::Off;
                 }
@@ -177,12 +218,14 @@ impl Supervisor {
         }
     }
 
-    fn start(&mut self, out: &mut Vec<Command>, status: Status) {
+    fn start(&mut self, out: &mut Vec<Command>, status: Status, now: Instant) {
         let id = self.next_id;
         self.next_id += 1;
         self.session = Session::Running {
             id,
             bad_since: None,
+            started: now,
+            last_frame: None,
         };
         self.status = Some(status);
         out.push(Command::StartSession(id));

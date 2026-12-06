@@ -35,7 +35,9 @@ pub fn error_message(err: &DeviceError, attempt: u32) -> String {
 /// Decoded frames on their way to the camera writer, with spare buffers coming back.
 #[derive(Clone)]
 pub struct FrameOut {
-    pub tx: SyncSender<(Signal, Vec<u8>)>,
+    /// The session these frames belong to.
+    pub session: u64,
+    pub tx: SyncSender<(u64, Signal, Vec<u8>)>,
     /// Buffers the writer is done with, reused to avoid a 4 MB allocation per frame.
     pub pool: Arc<Mutex<Vec<Vec<u8>>>>,
 }
@@ -46,9 +48,9 @@ impl FrameOut {
         let mut buf = self.pool.lock().expect("pool").pop().unwrap_or_default();
         buf.clear();
         buf.extend_from_slice(frame);
-        match self.tx.try_send((signal, buf)) {
+        match self.tx.try_send((self.session, signal, buf)) {
             Ok(()) => true,
-            Err(TrySendError::Full((_, buf)) | TrySendError::Disconnected((_, buf))) => {
+            Err(TrySendError::Full((_, _, buf)) | TrySendError::Disconnected((_, _, buf))) => {
                 self.pool.lock().expect("pool").push(buf);
                 false
             }

@@ -25,7 +25,7 @@ uninstall() {
     sudo rm -f /etc/udev/rules.d/70-elgato-hd60.rules /etc/modprobe.d/hd60-v4l2loopback.conf \
                /etc/modules-load.d/hd60-v4l2loopback.conf
     sudo udevadm control --reload
-    sudo modprobe -r v4l2loopback 2>/dev/null || echo "   (v4l2loopback still in use; it unloads at reboot)"
+    echo "   v4l2loopback stays loaded (other programs may use it); its hd60 devices go away at reboot"
     say "Done. The firmware stays at $FW; delete it by hand if you want."
 }
 
@@ -45,12 +45,15 @@ sudo install -Dm644 udev/70-elgato-hd60.rules /etc/udev/rules.d/70-elgato-hd60.r
 sudo install -Dm644 packaging/hd60-v4l2loopback.conf /etc/modprobe.d/hd60-v4l2loopback.conf
 sudo install -Dm644 packaging/hd60-v4l2loopback.modules-load /etc/modules-load.d/hd60-v4l2loopback.conf
 sudo udevadm control --reload
-if [[ ! -e /dev/video60 ]]; then
-    if lsmod | grep -q '^v4l2loopback'; then
-        echo "   v4l2loopback is loaded with other options; reload it or reboot to get /dev/video60"
-    else
-        sudo modprobe v4l2loopback
+if [[ ! -e /dev/video60 || ! -e /dev/video61 ]]; then
+    # Not loaded, or loaded with other options: (re)load it, unless another program uses it.
+    systemctl --user stop hd60d.service 2>/dev/null || true
+    if ! lsmod | awk '$1 == "v4l2loopback" {exit 1}'; then
+        if ! sudo modprobe -r v4l2loopback 2>/dev/null; then
+            echo "   v4l2loopback is in use by another program; reboot to get /dev/video60"
+        fi
     fi
+    sudo modprobe v4l2loopback || true
 fi
 # udev can race the first module load; re-apply permissions (and the card's, if plugged in).
 sudo udevadm trigger --action=add --sysname-match=video60 || true

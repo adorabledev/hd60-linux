@@ -1,4 +1,6 @@
 [Unit]
+StartLimitIntervalSec=60
+StartLimitBurst=5
 Description=Elgato HD60 as a camera and microphone (hd60-linux)
 Documentation=https://github.com/adorabledev/hd60-linux
 # v4l2loopback only reports /dev/video60 as a camera once hd60d has opened it, and WirePlumber
@@ -13,6 +15,10 @@ Type=notify
 ExecStart=@BINDIR@/hd60d
 Restart=on-failure
 RestartSec=3
+# 3 = no firmware installed: retrying cannot help.
+RestartPreventExitStatus=3
+# WirePlumber waits for us at login; never hold desktop audio up for long.
+TimeoutStartSec=10
 
 [Install]
 WantedBy=default.target

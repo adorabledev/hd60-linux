@@ -65,3 +65,12 @@ fn apps_can_read_frames_and_usage_is_reported() {
         "reader exit not reported: {usage:?}"
     );
 }
+
+#[test]
+fn usage_subscription_asks_for_the_current_state() {
+    // V4L2_EVENT_SUB_FL_SEND_INITIAL = 1: a daemon that (re)starts while an app is already
+    // streaming must learn that immediately, not wait for the next open/close.
+    let (event_type, flags) = hd60::loopback::usage_subscription();
+    assert_eq!(event_type, 0x0800_0000 + 0x08E0_0000 + 1);
+    assert_eq!(flags & 1, 1);
+}

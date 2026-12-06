@@ -25,7 +25,8 @@ Ubuntu 26.04 (other distributions: same pieces, different package names).
 ```
 
 This builds the driver, installs `hd60` and `hd60d` to `~/.local/bin`, a udev rule (card access
-without root), the v4l2loopback configuration (`/dev/video60`), downloads the card's firmware from
+without root), the v4l2loopback configuration (`/dev/video60` for the HD60, `/dev/video61` left for
+OBS's Virtual Camera), downloads the card's firmware from
 Elgato (see below) and enables the `hd60d` user service. `./install.sh --uninstall` removes it all.
 
 A Debian package can be built with `cargo deb` (`cargo install cargo-deb`); after installing it,
@@ -46,9 +47,13 @@ this repository: `install.sh` (or `scripts/fetch-firmware.sh`) downloads Elgato'
 Plug the card into a **rear** USB port (some front-panel hubs fail to connect it), connect the source
 to **HDMI IN** and anything you want to watch on with no delay to **HDMI OUT**.
 
-- **OBS:** add *Video Capture Device (V4L2)* → *Elgato HD60*, or *Video Capture Device (PipeWire)*;
-  add *Audio Input Capture* → *Elgato HD60 Audio* for sound.
+- **OBS:** add *Video Capture Device (PipeWire)* → *Elgato HD60* (or *Video Capture Device (V4L2)*);
+  add *Audio Input Capture* → *Elgato HD60 Audio* for sound. OBS's own *Start Virtual Camera* uses
+  the second loopback device (`/dev/video61`, "OBS Virtual Camera").
 - **Browsers, calls, GNOME Camera:** pick *Elgato HD60* as the camera.
+- **Several apps at once:** go through PipeWire (OBS's PipeWire source, GNOME Camera, browsers using
+  the PipeWire camera). Only **one** app at a time can open `/dev/video60` directly (V4L2); a second
+  direct one gets "device busy".
 - **Record** the untouched stream (when no app is using the camera):
 
   ```sh
