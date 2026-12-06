@@ -14,7 +14,9 @@ ConditionPathExists=/dev/video60
 
 [Service]
 Type=notify
-ExecStart=@BINDIR@/hd60d
+# Options (e.g. HD60D_ARGS="--input 720p60 --bitrate 20000"); see hd60d --help.
+EnvironmentFile=-%h/.config/hd60/hd60d.env
+ExecStart=@BINDIR@/hd60d $HD60D_ARGS
 Restart=on-failure
 RestartSec=3
 # 3 = no firmware installed: retrying cannot help.

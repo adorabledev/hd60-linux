@@ -33,6 +33,7 @@ const AUDIO_BUFFER: Duration = Duration::from_millis(100);
 
 #[derive(Parser)]
 #[command(
+    name = "hd60d",
     version,
     about = "Elgato HD60 (0fd9:005c) as a V4L2 camera, started on demand"
 )]

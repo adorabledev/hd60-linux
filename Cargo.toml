@@ -2,9 +2,14 @@
 name = "hd60"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.88"
 license = "MIT"
-description = "Linux driver for the original Elgato Game Capture HD60 (0fd9:005c)"
+description = "Linux driver for the original Elgato Game Capture HD60 (0fd9:005c): camera, microphone and recorder"
 repository = "https://github.com/adorabledev/hd60-linux"
+readme = "README.md"
+keywords = ["elgato", "hd60", "capture-card", "v4l2loopback", "pipewire"]
+categories = ["multimedia::video", "hardware-support", "command-line-utilities"]
+exclude = ["/.github", "/scripts", "/tools", "/tests/fixtures/*.ts"]
 
 [dependencies]
 clap = { version = "4.6.10", features = ["derive"] }

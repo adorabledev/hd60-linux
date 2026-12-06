@@ -1,0 +1,66 @@
+name: Release
+
+# Push a tag like v0.2.0 (matching the version in Cargo.toml) to publish a GitHub release with
+# the Debian package and its checksum. Release notes come from that version's CHANGELOG section.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build the Debian package
+    runs-on: ubuntu-24.04
+    container: ubuntu:26.04
+    steps:
+      - name: System packages
+        run: >-
+          apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends
+          ca-certificates curl git build-essential pkg-config clang libclang-dev dpkg-dev
+          libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libswresample-dev
+          libavdevice-dev libavfilter-dev libpipewire-0.3-dev
+      - uses: actions/checkout@v7
+      - name: Check the tag matches Cargo.toml
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          test "v$version" = "$GITHUB_REF_NAME" || { echo "tag $GITHUB_REF_NAME != Cargo.toml v$version"; exit 1; }
+      - name: Rust (stable) and cargo-deb
+        run: |
+          curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          "$HOME/.cargo/bin/cargo" install --locked cargo-deb
+      - run: cargo test --locked
+      - run: cargo deb --locked
+      - name: Checksums
+        run: cd target/debian && sha256sum *.deb > SHA256SUMS
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release
+          path: |
+            target/debian/*.deb
+            target/debian/SHA256SUMS
+
+  publish:
+    name: Publish the GitHub release
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: release
+          path: dist
+      - name: Release notes from CHANGELOG.md
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          awk -v v="$version" '$0 ~ "^## \\[?"v"\\]?" {on=1; next} /^## / && on {exit} on' CHANGELOG.md > notes.md
+          test -s notes.md || echo "See CHANGELOG.md." > notes.md
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --title "hd60-linux $GITHUB_REF_NAME" --notes-file notes.md --verify-tag

@@ -42,7 +42,7 @@ fn overrides_keep_the_scrambled_high_half_and_set_the_timing() {
 mod detect {
     use hd60::input::detect;
 
-    // Measured on the HD60 with the PC GPU as source (docs/hardware-notes.md).
+    // Measured on the HD60 with a PC GPU as the HDMI source (docs/protocol.md).
     #[test]
     fn measured_signatures_map_to_their_formats() {
         assert_eq!(detect((0xb6d7, 0xba95)).map(|i| i.name), Some("1080p"));

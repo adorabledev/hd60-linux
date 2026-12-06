@@ -48,7 +48,9 @@ pub enum DeviceError {
     FullSpeed,
     #[error("no permission to use the HD60; install udev/70-elgato-hd60.rules and replug the card")]
     Access,
-    #[error("another program is using the HD60 (another hd60, OBS, or Elgato software)")]
+    #[error(
+        "another program is using the HD60 (usually the hd60d camera service: stop it with `systemctl --user stop hd60d`)"
+    )]
     Busy,
 }
 
