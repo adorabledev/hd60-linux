@@ -38,8 +38,10 @@ the settings they change (one scaler write to `0x64`, 13 encoder parameters) wor
 
 ## Signal detection
 
-- The card detects its HDMI input **only during init**. A source that appears (or is replugged)
-  mid-session is never picked up: 117 s of no-signal screen after an HDMI replug during a
+- A *format change* while the signal stays up is followed immediately (720p → 1080p mid-session:
+  live picture within a second, 2026-12-06).
+- But a signal that *appears* after a no-signal period is only detected during init. A source that
+  appears (or is replugged) mid-session is never picked up: 117 s of no-signal screen after an HDMI replug during a
   recording; the next fresh session saw the signal immediately. Anything long-running must
   re-initialise when it sees no signal.
 - Picture brightness tells the cases apart: luma ≈29 = no-signal screen; luma 0 + silent audio =

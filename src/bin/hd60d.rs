@@ -163,6 +163,7 @@ fn main() -> ExitCode {
     let mut sup = Supervisor::new(SupervisorConfig::default());
     let mut failures = 0u32;
     let mut status_cache: Option<(Status, Vec<u8>)> = None;
+    let mut last_shown: Option<Status> = Some(Status::Idle);
     let mut last_status_write = Instant::now() - STATUS_INTERVAL;
     let mut last_frame_at = Instant::now();
     let frame_period = Duration::from_secs_f64(f64::from(fps.1) / f64::from(fps.0));
@@ -245,6 +246,11 @@ fn main() -> ExitCode {
             }
         }
 
+        let shown = sup.showing_status().cloned();
+        if shown != last_shown {
+            log::info!("camera now shows: {}", shown.as_ref().map_or("live picture".to_string(), |s| format!("{s:?}")));
+            last_shown = shown;
+        }
         let result = match (sup.showing_status(), &frame) {
             (None, Some((_, buf))) => {
                 written += 1;
