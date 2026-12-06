@@ -37,6 +37,9 @@ fn cfg() -> SessionConfig {
         mode: mode("1080p60").unwrap(),
         encoder: Default::default(),
         firmware: Firmware::parse(MINIMAL_FW).unwrap(),
+        input: &hd60::input::INPUTS[0],
+        auto_input: false,
+        input_recheck: hd60::session::INPUT_RECHECK,
     }
 }
 
@@ -113,4 +116,101 @@ fn sink_closed_survives_failed_shutdown() {
     card.transport_mut().fail_at_call = Some(first_shutdown_call);
     let end = run_session(&mut card, &mut chunks(3), &cfg(), &mut |_| false, &stop).unwrap();
     assert_eq!(end, SessionEnd::SinkClosed);
+}
+
+#[test]
+fn auto_input_reconfigures_for_the_measured_format() {
+    use hd60::input::input;
+    use hd60::protocol::encode_param;
+    let mut card = unbooted_card();
+    // The receiver measures a 720p 59.94 input.
+    card.transport_mut()
+        .receiver
+        .extend([(0x64, 0xb0), (0x63, 0x5c), (0x66, 0xba), (0x65, 0x95)]);
+    let stop = AtomicBool::new(false);
+    let mut c = cfg();
+    c.auto_input = true;
+    let end = run_session(&mut card, &mut chunks(1), &c, &mut |_| false, &stop).unwrap();
+    assert_eq!(end, SessionEnd::SinkClosed);
+    // The 720p input-width override (1280, high half kept) must have been written.
+    let want = input("720p60")
+        .unwrap()
+        .overrides()
+        .into_iter()
+        .find(|(r, _)| *r == 0xdd7b)
+        .unwrap()
+        .1;
+    let wrote = card.into_inner().calls.iter().any(|c| matches!(c, Call::CtrlOut { req: REQ_I2C_W, data, .. }
+        if data.get(4..8) == Some(&[0xa9, 0x83, 0xdd, 0x7b][..]) && data.get(8..12) == Some(&encode_param(want)[..])));
+    assert!(wrote, "the session did not switch to the 720p input setup");
+}
+
+#[test]
+fn auto_input_keeps_the_setup_when_nothing_is_measured() {
+    let mut card = unbooted_card(); // receiver reads return 0xff: unknown signature
+    let stop = AtomicBool::new(false);
+    let mut c = cfg();
+    c.auto_input = true;
+    let before = {
+        let mut probe = unbooted_card();
+        run_session(&mut probe, &mut chunks(1), &cfg(), &mut |_| false, &stop).unwrap();
+        probe
+            .into_inner()
+            .calls
+            .iter()
+            .filter(|c| matches!(c, Call::BulkOut { .. }))
+            .count()
+    };
+    run_session(&mut card, &mut chunks(1), &c, &mut |_| false, &stop).unwrap();
+    let fake = card.into_inner();
+    assert_eq!(
+        fake.calls
+            .iter()
+            .filter(|c| matches!(c, Call::BulkOut { .. }))
+            .count(),
+        before
+    );
+    let shutdowns = fake.calls.iter().filter(|c| matches!(c, Call::CtrlOut { req: REQ_I2C_W, data, .. } if data.get(4..) == Some(&PROBE[..]))).count();
+    assert_eq!(shutdowns, 1, "no extra reconfiguration happened");
+}
+
+#[test]
+fn a_mid_session_format_change_is_followed() {
+    use hd60::input::input;
+    use hd60::protocol::encode_param;
+    let mut card = unbooted_card();
+    let fake = card.transport_mut();
+    // Starts as 1080p 59.94, becomes 720p 59.94 after the first measurement (4 register reads).
+    fake.receiver
+        .extend([(0x64, 0xb6), (0x63, 0xd7), (0x66, 0xba), (0x65, 0x95)]);
+    fake.receiver_after = Some((
+        4,
+        [(0x64, 0xb0), (0x63, 0x5c), (0x66, 0xba), (0x65, 0x95)].into(),
+    ));
+    let stop = AtomicBool::new(false);
+    let mut c = cfg();
+    c.auto_input = true;
+    c.input_recheck = std::time::Duration::ZERO; // re-measure on every chunk
+    let mut n = 0;
+    let end = run_session(
+        &mut card,
+        &mut chunks(5),
+        &c,
+        &mut |_| {
+            n += 1;
+            n < 3
+        },
+        &stop,
+    );
+    assert_eq!(end.unwrap(), SessionEnd::SinkClosed);
+    let want = input("720p60")
+        .unwrap()
+        .overrides()
+        .into_iter()
+        .find(|(r, _)| *r == 0xdd7b)
+        .unwrap()
+        .1;
+    let wrote = card.into_inner().calls.iter().any(|c| matches!(c, Call::CtrlOut { req: REQ_I2C_W, data, .. }
+        if data.get(4..8) == Some(&[0xa9, 0x83, 0xdd, 0x7b][..]) && data.get(8..12) == Some(&encode_param(want)[..])));
+    assert!(wrote, "the session did not follow the switch to 720p");
 }

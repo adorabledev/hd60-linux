@@ -20,8 +20,43 @@ no-signal screen (≈29).
 | 720×576 @ 50 | ❌ pure black | |
 
 GNOME does not offer 1080i or 480p for this output (the card's EDID lists 576p, not 480p).
-A PS4 at 1080p works. **Non-1080 inputs need the input-dependent receiver/scaler setup that the
-recorded sequences don't contain** (they were all traced with a 1080p source).
+A PS4 at 1080p works.
+
+**Update 2026-12-06 — 720p and 576p inputs work.** The black picture came from the encoder's
+*input timing*, which Elgato's sequences fix at 1080p (block `0x156x` plus input/capture sizes).
+Rewriting it per input (`src/input.rs`: width/height, total pixels/lines, sync + back porch) and
+using the 720p output mode gives a pixel-exact picture (verified with a 1-pixel border pattern):
+
+| Input | Works | Setup |
+|---|---|---|
+| 1080p 60/59.94/50/30/25 | ✅ | Elgato's (output 1080p60/1080p30/720p60) |
+| 720p 60/59.94 | ✅ | `720p60` timing, 720p output |
+| 720p 50 | ✅ | `720p50` timing (1980 total), 720p output |
+| 576p 50 | ✅ | `576p50` timing, 720p output (upscaled) |
+| 480p 60 | not tested (the GPU doesn't offer it) | — |
+
+720p input with the **1080p** output mode stays black (probably the scaler setting of chip
+`0x64`); not needed, since the decoder scales to the camera size anyway.
+
+**Detection.** The HDMI receiver measures the input; read through the encoder bridge as
+`9d cd 64`/`63` (format) and `66`/`65` (rate) after selecting receiver bank 0 — exactly
+elgato-gchd's method and constants:
+
+| `64:63` | `66:65` | Input |
+|---|---|---|
+| `0xb6d7` | `0xba95` / `0xbb74` | 1080p (60 / 50 Hz) |
+| `0xb05c` | `0xba95` | 720p 60 |
+| `0xb05c` | `0xbb74`–`75` | 720p 50 |
+| `0xb0c3` | `0xbb74` | 576p 50 |
+| — | `0xad4d` | no signal |
+
+`hd60 probe` prints these. Sessions measure after setup and every 2 s while streaming, and
+reconfigure (≈4 s) when the format changes. A 1080p source through the 720p setup is *not* black
+but cropped, which is why measuring beats guessing from the picture.
+
+**Blank vs black.** Raw luma tells the card's screens from content exactly: HDCP blanking is
+**0** on every pixel, the no-signal screen **29**, real black content **16** (TV range). Only luma ≈ 0
+counts as blank, so dark games and loading screens are never mistaken for HDCP.
 
 ## Output modes
 

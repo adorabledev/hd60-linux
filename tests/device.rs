@@ -151,3 +151,22 @@ fn boot_tolerates_errors_while_firmware_starts() {
     card.boot(&fw).unwrap();
     assert!(card.is_booted().unwrap());
 }
+
+#[test]
+fn input_signature_reads_receiver_registers_64_63_and_66_65() {
+    let mut fake = FakeCard::new();
+    fake.booted = true;
+    // Bytes returned in read order: 0x64, 0x63, 0x66, 0x65.
+    fake.i2c_reads.extend([0xb6, 0xd7, 0xad, 0x4d]);
+    let mut card = Card::new(fake);
+    assert_eq!(card.input_signature().unwrap(), (0xb6d7, 0xad4d));
+    let fake = card.into_inner();
+    let writes: Vec<&Vec<u8>> = i2c_writes(&fake).collect();
+    assert_eq!(
+        writes[0][1..],
+        [0x9c, 0xc2, 0x10, 0x00, 0xcc],
+        "receiver bank 0 first"
+    );
+    let probes: Vec<u8> = writes[1..].iter().map(|w| w[6]).collect();
+    assert_eq!(probes, [0x64, 0x63, 0x66, 0x65]);
+}

@@ -45,6 +45,12 @@ enum FirmwareCmd {
 
 #[derive(Subcommand)]
 enum Cmd {
+    /// Developer: set the card up and print the HDMI receiver's input measurement.
+    Probe {
+        /// Input format to set up for (the measurement itself is independent of it).
+        #[arg(long, default_value = "1080p", value_parser = input_name)]
+        input: String,
+    },
     /// Manage the card's firmware (Elgato's; not shipped with this project).
     #[command(subcommand)]
     Firmware(FirmwareCmd),
@@ -62,6 +68,10 @@ enum Cmd {
         /// Output file, or `-` for stdout.
         #[arg(short, long, default_value = "-")]
         output: PathBuf,
+        /// HDMI input format: auto (measure it), or 1080p (any rate), 720p60, 720p50, 576p50.
+        /// Non-1080p inputs are recorded with the 720p60 output mode.
+        #[arg(long, default_value = "auto", value_parser = input_name)]
+        input: String,
         /// Print progress.
         #[arg(short, long)]
         verbose: bool,
@@ -70,6 +80,14 @@ enum Cmd {
         #[arg(long = "param", value_name = "REG=VALUE", value_parser = EncoderSettings::parse_param)]
         params: Vec<(u16, u32)>,
     },
+}
+
+fn input_name(s: &str) -> Result<String, String> {
+    if s == "auto" || hd60::input::input(s).is_some() {
+        return Ok(s.to_string());
+    }
+    let names: Vec<_> = hd60::input::INPUTS.iter().map(|i| i.name).collect();
+    Err(format!("auto or one of: {}", names.join(", ")))
 }
 
 fn mode_name(s: &str) -> Result<String, String> {
@@ -159,9 +177,52 @@ fn firmware_cmd(cmd: FirmwareCmd) -> ExitCode {
     }
 }
 
+fn probe(input_arg: &str) -> ExitCode {
+    let input = hd60::input::input(input_arg).unwrap_or(&hd60::input::INPUTS[0]);
+    let firmware = match Firmware::load(&firmware::default_path()) {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("hd60: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let run = || -> Result<Vec<(u16, u16)>, DeviceError> {
+        let mut card = Card::new(usb::open()?);
+        if !card.is_booted()? {
+            card.boot(&firmware)?;
+        }
+        let m = mode(input.output_mode().unwrap_or("1080p60")).expect("mode exists");
+        let enc = EncoderSettings {
+            bitrate_kbps: None,
+            params: input.overrides(),
+        };
+        card.run(m.seq, &enc, &AtomicBool::new(false))?;
+        let mut sig = Vec::new();
+        for _ in 0..5 {
+            sleep(Duration::from_millis(200));
+            sig.push(card.input_signature()?);
+        }
+        let _ = card.shutdown();
+        Ok(sig)
+    };
+    match run() {
+        Ok(sig) => {
+            for (a, b) in sig {
+                println!("64:63 = {a:#06x}   66:65 = {b:#06x}");
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("hd60: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn main() -> ExitCode {
-    let (mode_arg, bitrate, fw_path, output, verbose, params) = match Cli::parse().cmd {
+    let (mode_arg, bitrate, fw_path, output, verbose, params, input_arg) = match Cli::parse().cmd {
         Cmd::Firmware(f) => return firmware_cmd(f),
+        Cmd::Probe { input } => return probe(&input),
         Cmd::Record {
             mode,
             bitrate,
@@ -169,7 +230,8 @@ fn main() -> ExitCode {
             output,
             verbose,
             params,
-        } => (mode, bitrate, firmware, output, verbose, params),
+            input,
+        } => (mode, bitrate, firmware, output, verbose, params, input),
     };
     env_logger::Builder::new()
         .filter_level(if verbose {
@@ -215,6 +277,11 @@ fn main() -> ExitCode {
     for sig in [signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM] {
         signal_hook::flag::register(sig, Arc::clone(&stop)).expect("install signal handler");
     }
+    let auto_input = input_arg == "auto";
+    let input = hd60::input::input(&input_arg).unwrap_or(&hd60::input::INPUTS[0]);
+    if let Some(m) = input.output_mode().filter(|m| *m != mode_arg) {
+        eprintln!("hd60: {} input is recorded in {m} mode", input.name);
+    }
     let cfg = SessionConfig {
         mode: mode(&mode_arg).expect("validated by clap"),
         encoder: EncoderSettings {
@@ -222,6 +289,9 @@ fn main() -> ExitCode {
             params,
         },
         firmware,
+        input,
+        auto_input,
+        input_recheck: hd60::session::INPUT_RECHECK,
     };
     match capture(&cfg, &mut out, &stop) {
         Ok(()) => ExitCode::SUCCESS,

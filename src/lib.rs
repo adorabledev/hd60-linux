@@ -7,6 +7,7 @@ pub mod fake;
 pub mod firmware;
 #[rustfmt::skip]
 pub mod init_seq;
+pub mod input;
 pub mod loopback;
 pub mod ops;
 pub mod picture;

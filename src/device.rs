@@ -144,6 +144,22 @@ impl<T: Transport> Card<T> {
         Ok(false)
     }
 
+    /// The HDMI receiver's input measurement: registers `64:63` and `66:65` of its bank 0, read
+    /// through the encoder bridge (`9d cd <reg>`), as elgato-gchd does to detect the resolution.
+    pub fn input_signature(&mut self) -> Result<(u16, u16), DeviceError> {
+        const RECEIVER: u8 = 0x9c;
+        self.i2c_write(RECEIVER, &[0x00, 0xcc])?; // bank 0 (values are XOR 0xcc)
+        let mut read = |reg: u8| -> Result<u16, DeviceError> {
+            self.i2c_write(I2C_ENCODER, &[0x9d, 0xcd, reg])?;
+            Ok(u16::from(
+                self.i2c_read(I2C_ENCODER, 1)?.first().copied().unwrap_or(0),
+            ))
+        };
+        let a = read(0x64)? << 8 | read(0x63)?;
+        let b = read(0x66)? << 8 | read(0x65)?;
+        Ok((a, b))
+    }
+
     fn replay(
         &mut self,
         seq: &[Op],

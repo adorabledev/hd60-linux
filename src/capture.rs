@@ -61,11 +61,22 @@ impl FrameOut {
 /// Where audio goes (phase 3); video frames go to the [`FrameOut`].
 pub type AudioSink = Box<dyn FnMut(&Pes) + Send>;
 
+#[derive(Clone)]
 pub struct CaptureConfig {
     pub session: SessionConfig,
     pub width: u32,
     pub height: u32,
     pub prefer_hw_decode: bool,
+}
+
+impl CaptureConfig {
+    /// This configuration for an HDMI input format (see [`SessionConfig::effective`]).
+    pub fn for_input(&self, input: &'static crate::input::InputFormat) -> CaptureConfig {
+        CaptureConfig {
+            session: self.session.with_input(input),
+            ..self.clone()
+        }
+    }
 }
 
 /// Runs one session until `stop` is set or the card fails. Frames go to `frames`; while

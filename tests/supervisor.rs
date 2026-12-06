@@ -238,3 +238,20 @@ fn frames_stopping_mid_session_counts_as_no_signal() {
     s.handle(Event::Tick, t + secs(5.5));
     assert_eq!(s.showing_status(), Some(&Status::NoSignal));
 }
+
+#[test]
+fn a_black_scene_after_a_live_picture_is_content_not_blank() {
+    // Loading screens and fades are black too; once the session has shown a picture, black
+    // frames are passed through and never trigger the HDCP message or a re-init.
+    let (mut s, t) = sup();
+    s.handle(Event::Usage(true), t);
+    s.handle(Event::Frame(CUR, Signal::Live), t + secs(2.0));
+    s.handle(Event::Frame(CUR, Signal::Blank), t + secs(3.0));
+    assert_eq!(
+        s.showing_status(),
+        None,
+        "black content must be shown, not replaced"
+    );
+    let c = s.handle(Event::Frame(CUR, Signal::Blank), t + secs(20.0));
+    assert!(stops(&c).is_empty(), "no re-init during a long black scene");
+}

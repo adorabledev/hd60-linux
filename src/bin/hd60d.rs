@@ -52,6 +52,9 @@ struct Args {
     /// Decode on the GPU (NVDEC): less CPU, but ~60 ms more latency than the default CPU decoder.
     #[arg(long)]
     hw_decode: bool,
+    /// HDMI input format: auto (measured at each start), or 1080p, 720p60, 720p50, 576p50.
+    #[arg(long, default_value = "auto", value_parser = input_name)]
+    input: String,
     /// Print progress.
     #[arg(short, long)]
     verbose: bool,
@@ -68,6 +71,21 @@ fn mode_name(s: &str) -> Result<String, String> {
             MODES.iter().map(|m| m.name).collect::<Vec<_>>().join(", ")
         )
     })
+}
+
+fn input_name(s: &str) -> Result<String, String> {
+    if s == "auto" || hd60::input::input(s).is_some() {
+        Ok(s.to_string())
+    } else {
+        Err(format!(
+            "auto or one of: {}",
+            hd60::input::INPUTS
+                .iter()
+                .map(|i| i.name)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ))
+    }
 }
 
 fn status_lines(s: &Status) -> Vec<String> {
@@ -110,7 +128,7 @@ fn audio_sink(ring: &Option<Arc<AudioRing>>) -> Option<AudioSink> {
 
 fn spawn_session(
     id: u64,
-    cfg: &Arc<CaptureConfig>,
+    cfg: Arc<CaptureConfig>,
     frames: &FrameOut,
     audio: &Option<Arc<AudioRing>>,
     picture_wanted: &Arc<AtomicBool>,
@@ -125,7 +143,7 @@ fn spawn_session(
         session: id,
         ..frames.clone()
     };
-    let (cfg, tx, s) = (cfg.clone(), ended.clone(), stop.clone());
+    let (tx, s) = (ended.clone(), stop.clone());
     let thread = std::thread::Builder::new()
         .name(format!("hd60-session-{id}"))
         .spawn(move || {
@@ -229,6 +247,9 @@ fn main() -> ExitCode {
                 params: args.params.clone(),
             },
             firmware,
+            input: hd60::input::input(&args.input).unwrap_or(&hd60::input::INPUTS[0]),
+            auto_input: args.input == "auto",
+            input_recheck: hd60::session::INPUT_RECHECK,
         },
         width: w,
         height: h,
@@ -341,7 +362,7 @@ fn main() -> ExitCode {
                     next,
                     spawn_session(
                         next,
-                        &cfg,
+                        cfg.clone(),
                         &frames,
                         &audio_ring,
                         &picture_wanted,
@@ -384,7 +405,7 @@ fn main() -> ExitCode {
                                 id,
                                 spawn_session(
                                     id,
-                                    &cfg,
+                                    cfg.clone(),
                                     &frames,
                                     &audio_ring,
                                     &picture_wanted,
