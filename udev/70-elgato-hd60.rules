@@ -1,0 +1,2 @@
+# Elgato Game Capture HD60 (original, 0fd9:005c): let the logged-in user use the card without root.
+SUBSYSTEM=="usb", ATTR{idVendor}=="0fd9", ATTR{idProduct}=="005c", TAG+="uaccess"
