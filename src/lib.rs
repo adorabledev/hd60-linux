@@ -11,6 +11,7 @@ pub mod picture;
 pub mod protocol;
 pub mod recovery;
 pub mod session;
+pub mod supervisor;
 pub mod transport;
 pub mod ts;
 pub mod usb;

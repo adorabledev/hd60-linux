@@ -1,0 +1,190 @@
+//! When to run the card, and what the camera should show. A pure state machine: the daemon feeds
+//! it events with timestamps and executes the commands it returns, so every policy here is
+//! testable without hardware.
+
+use crate::picture::Signal;
+use std::time::{Duration, Instant};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Event {
+    /// Whether any app is streaming from the camera.
+    Usage(bool),
+    /// The classification of the latest decoded frame of the current session.
+    Frame(Signal),
+    /// A capture session ended: `Ok` when it was asked to stop, `Err(message)` otherwise.
+    SessionEnded(u64, Result<(), String>),
+    /// Time passed.
+    Tick,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Command {
+    StartSession(u64),
+    StopSession(u64),
+}
+
+/// What the camera shows instead of the live picture.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Status {
+    /// Nobody is watching; the card is off.
+    Idle,
+    Starting,
+    NoSignal,
+    Blank,
+    /// The card failed; the message says what to do.
+    Error(String),
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct SupervisorConfig {
+    /// How long the card keeps running after the last app stops streaming.
+    pub grace: Duration,
+    /// How long a no-signal or blank picture lasts before the card is re-initialised (the card
+    /// only detects its input during init).
+    pub reinit_after: Duration,
+    /// Delay before restarting after a failed session.
+    pub retry_after: Duration,
+}
+
+impl Default for SupervisorConfig {
+    fn default() -> Self {
+        SupervisorConfig {
+            grace: Duration::from_secs(5),
+            reinit_after: Duration::from_secs(6),
+            retry_after: Duration::from_secs(2),
+        }
+    }
+}
+
+#[derive(Debug)]
+enum Session {
+    Off,
+    Running { id: u64, bad_since: Option<Instant> },
+    Waiting { until: Instant },
+}
+
+pub struct Supervisor {
+    cfg: SupervisorConfig,
+    in_use: bool,
+    stop_at: Option<Instant>,
+    session: Session,
+    status: Option<Status>,
+    next_id: u64,
+}
+
+impl Supervisor {
+    pub fn new(cfg: SupervisorConfig) -> Self {
+        Supervisor {
+            cfg,
+            in_use: false,
+            stop_at: None,
+            session: Session::Off,
+            status: Some(Status::Idle),
+            next_id: 1,
+        }
+    }
+
+    /// `None` while live frames should be shown; otherwise the status screen to show.
+    pub fn showing_status(&self) -> Option<&Status> {
+        self.status.as_ref()
+    }
+
+    pub fn handle(&mut self, ev: Event, now: Instant) -> Vec<Command> {
+        let mut out = Vec::new();
+        match ev {
+            Event::Usage(true) => {
+                self.in_use = true;
+                self.stop_at = None;
+                if matches!(self.session, Session::Off) {
+                    self.start(&mut out, Status::Starting);
+                }
+            }
+            Event::Usage(false) => {
+                self.in_use = false;
+                self.stop_at = Some(now + self.cfg.grace);
+            }
+            Event::Frame(signal) => {
+                if let Session::Running { bad_since, .. } = &mut self.session {
+                    match signal {
+                        Signal::Live => {
+                            *bad_since = None;
+                            self.status = None;
+                        }
+                        Signal::NoSignal | Signal::Blank => {
+                            bad_since.get_or_insert(now);
+                            self.status = Some(if signal == Signal::NoSignal {
+                                Status::NoSignal
+                            } else {
+                                Status::Blank
+                            });
+                        }
+                    }
+                }
+            }
+            Event::SessionEnded(id, result) => {
+                if matches!(self.session, Session::Running { id: current, .. } if current == id) {
+                    match result {
+                        Err(msg) if self.in_use => {
+                            self.status = Some(Status::Error(msg));
+                            self.session = Session::Waiting {
+                                until: now + self.cfg.retry_after,
+                            };
+                        }
+                        _ => {
+                            self.session = Session::Off;
+                            if !self.in_use {
+                                self.status = Some(Status::Idle);
+                            }
+                        }
+                    }
+                }
+            }
+            Event::Tick => {}
+        }
+        self.on_time(now, &mut out);
+        out
+    }
+
+    /// Timers: grace expiry, re-init after a bad picture, retry after an error.
+    fn on_time(&mut self, now: Instant, out: &mut Vec<Command>) {
+        if !self.in_use && self.stop_at.is_some_and(|t| now >= t) {
+            self.stop_at = None;
+            if let Session::Running { id, .. } = self.session {
+                out.push(Command::StopSession(id));
+            }
+            self.session = Session::Off;
+            self.status = Some(Status::Idle);
+            return;
+        }
+        match self.session {
+            Session::Running {
+                id,
+                bad_since: Some(since),
+            } if now.duration_since(since) >= self.cfg.reinit_after => {
+                out.push(Command::StopSession(id));
+                let keep = self.status.clone().unwrap_or(Status::Starting);
+                self.start(out, keep);
+            }
+            Session::Waiting { until } if now >= until => {
+                if self.in_use {
+                    let keep = self.status.clone().unwrap_or(Status::Starting);
+                    self.start(out, keep);
+                } else {
+                    self.session = Session::Off;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn start(&mut self, out: &mut Vec<Command>, status: Status) {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.session = Session::Running {
+            id,
+            bad_since: None,
+        };
+        self.status = Some(status);
+        out.push(Command::StartSession(id));
+    }
+}
